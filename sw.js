@@ -1,22 +1,14 @@
-// Versioned cache name — bump CACHE_VERSION on every deploy that
-// changes any precached file, so clients pick up the new assets
-// instead of serving stale ones forever.
-const CACHE_VERSION = 'v2';
+const CACHE_VERSION = 'v3';
 const CACHE_NAME = `SeePDF${CACHE_VERSION}`;
 const SHARE_INBOX_CACHE = 'share-inbox';
 
-// Everything the app needs to run fully offline. PDF.js and its
-// worker are vendored locally and precached here too — no runtime
-// CDN dependency, per the project's offline requirement.
 const PRECACHE_URLS = [
   '/',
-  '/index.html',
   '/manifest.webmanifest',
-  '/share-target.html',
   '/css/style.css',
   '/js/app.js',
   '/js/navigation.js',
-  '/js/renderer.js',
+  '/js/viewer.js',
   '/js/search.js',
   '/js/storage.js',
   '/js/fileValidation.js',
@@ -59,10 +51,6 @@ self.addEventListener('activate', (event) => {
 self.addEventListener('fetch', (event) => {
   const url = new URL(event.request.url);
 
-  // Web Share Target: Android hands us a POST with the shared PDF.
-  // We can't "open" it directly from a service worker, so we stash the
-  // bytes in a cache the page reads on load, then redirect to a normal
-  // GET so the browser's navigation completes cleanly.
   if (event.request.method === 'POST' && url.pathname === '/share-target.html') {
     event.respondWith(handleShareTarget(event.request));
     return;
@@ -70,16 +58,13 @@ self.addEventListener('fetch', (event) => {
 
   if (event.request.method !== 'GET') return;
 
-  // Never cache the user's own PDF documents — only the app shell.
-  // (PDFs are opened via local File/Blob APIs and never touch this
-  // cache or the network.)
 
   event.respondWith(
     caches.match(event.request).then((cached) => {
       if (cached) return cached;
       return fetch(event.request).catch(() => {
         if (event.request.mode === 'navigate') {
-          return caches.match('/index.html');
+          return caches.match('/');
         }
         return new Response('Offline and not cached.', { status: 503 });
       });
@@ -99,8 +84,6 @@ async function handleShareTarget(request) {
       await cache.put('/shared-pdf', response);
     }
   } catch (err) {
-    // If parsing fails, just fall through to the redirect — the app
-    // shows its normal "open a file" screen.
   }
-  return Response.redirect('/index.html', 303);
+  return Response.redirect('/', 303);
 }

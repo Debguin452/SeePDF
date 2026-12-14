@@ -1,10 +1,9 @@
 import * as pdfjsLib from '../vendor/pdfjs/pdf.min.mjs';
 import { nextPage, prevPage, goToPage, clampPage } from './navigation.js';
-import { computePagePriorities, pagesToRelease, RenderQueue, applyIntersectionEntries } from './renderer.js';
+import { PdfView } from './viewer.js';
 import { searchPages, nextMatch, prevMatch } from './search.js';
 import { RecentFilesStore, createIndexedDbBackend } from './storage.js';
 import { validatePdfFile, FileValidationError } from './fileValidation.js';
-import { nextScale, pinchScale, previewTransformFactor } from './zoom.js';
 import { registerServiceWorker, initInstallPrompt, consumeSharedFile, consumeLaunchFile } from './pwa.js';
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = new URL('../vendor/pdfjs/pdf.worker.min.mjs', import.meta.url).href;
@@ -47,7 +46,6 @@ const els = {
 };
 
 const recentStore = new RecentFilesStore(createIndexedDbBackend(), { limit: 10 });
-const renderQueue = new RenderQueue({ concurrency: 2 });
 
 const state = {
   pdfDoc: null,
@@ -55,22 +53,14 @@ const state = {
   fileMeta: null,
   currentPage: 1,
   totalPages: 1,
-  scale: 1,
-  baseScale: 1,
-  committedScale: 0, // scale pages are actually rendered at right now
-  visiblePages: new Set(), // kept in sync incrementally — never rescanned in full
-  zoomMode: 'fit-width',
   theme: 'system',
   keepAwake: false,
-  renderedPages: new Set(), // page -> canvas rendered
-  pageTextCache: new Map(), // page -> extracted text (for search)
+  pageTextCache: new Map(),
   searchResults: [],
   searchIndex: -1,
   wakeLock: null,
-  toolbarsVisible: true,
 };
 
-// ---------- Screen transitions (resumable: driven by CSS classes, not JS timelines) ----------
 
 function showScreen(target) {
   const screens = [els.home, els.viewer];
@@ -78,7 +68,6 @@ function showScreen(target) {
     if (s === target) {
       s.hidden = false;
       s.classList.add('is-entering');
-      // force reflow so the transition runs from the entering state
       void s.offsetWidth;
       s.classList.remove('is-entering');
       s.classList.remove('is-leaving');
@@ -101,7 +90,6 @@ function showError(message) {
   showError._t = setTimeout(() => els.errorToast.classList.remove('is-visible'), 3000);
 }
 
-// ---------- Opening a PDF ----------
 
 async function openPdfFromArrayBuffer(arrayBuffer, meta) {
   const validation = validatePdfFile(meta, arrayBuffer);
@@ -110,24 +98,22 @@ async function openPdfFromArrayBuffer(arrayBuffer, meta) {
     return;
   }
 
-  // Cancel any in-flight rendering from a previous document.
   teardownCurrentDocument();
 
   try {
-    const loadingTask = pdfjsLib.getDocument({ data: arrayBuffer.slice(0) });
+    const loadingTask = pdfjsLib.getDocument({ data: arrayBuffer, isEvalSupported: false });
     const pdfDoc = await loadingTask.promise;
     state.pdfDoc = pdfDoc;
     state.fileMeta = meta;
     state.totalPages = pdfDoc.numPages;
 
     const saved = await findRecentEntry(meta.name);
-    state.currentPage = clampPage(saved?.lastPage || 1, state.totalPages);
+    state.currentPage = clampPage((saved?.size === meta.size && saved.lastPage) || 1, state.totalPages);
 
     els.filename.textContent = meta.name;
-    buildPageShells();
     showScreen(els.viewer);
-    await layoutAndRenderVisible();
-    scrollToPage(state.currentPage, { instant: true });
+    setToolbarsVisible(true);
+    await view.load(pdfDoc, state.currentPage);
     updatePageIndicator();
 
     await recentStore.add({
@@ -153,307 +139,59 @@ async function findRecentEntry(name) {
 }
 
 function teardownCurrentDocument() {
-  if (state.pdfDoc) {
-    try {
-      state.pdfDoc.destroy();
-    } catch {
-      /* ignore */
-    }
-  }
+  clearTimeout(saveTimer);
+  view.destroy();
+  state.pdfDoc?.destroy();
   state.pdfDoc = null;
-  state.renderedPages.clear();
   state.pageTextCache.clear();
   state.searchResults = [];
   state.searchIndex = -1;
-  els.pagesContainer.innerHTML = '';
-}
-
-// ---------- Page shells + lazy rendering ----------
-
-function buildPageShells() {
-  els.pagesContainer.innerHTML = '';
-  for (let i = 1; i <= state.totalPages; i++) {
-    const wrap = document.createElement('div');
-    wrap.className = 'pdf-page';
-    wrap.dataset.page = String(i);
-    wrap.style.width = '1px'; // real size set after first page's viewport is known
-    wrap.style.height = '1px';
-    els.pagesContainer.appendChild(wrap);
-  }
-}
-
-async function layoutAndRenderVisible() {
-  // Use the first page's viewport to size every shell up front (most
-  // PDFs are uniform page size), so scroll height is stable and jumping
-  // to a page doesn't require every page to be rendered first.
-  const first = await state.pdfDoc.getPage(1);
-  const viewport = first.getViewport({ scale: 1 });
-  state.baseScale = computeFitWidthScale(viewport.width);
-  state.scale = state.baseScale;
-  state.committedScale = state.baseScale;
-  applyScaleToShells(viewport);
-  renderVisiblePages();
-  setupIntersectionObserver();
-}
-
-function computeFitWidthScale(pdfWidth) {
-  const available = els.scroll.clientWidth - 16;
-  return Math.max(0.1, available / pdfWidth);
-}
-
-function applyScaleToShells(viewport) {
-  const w = viewport.width * state.scale;
-  const h = viewport.height * state.scale;
-  for (const shell of els.pagesContainer.children) {
-    shell.style.width = w + 'px';
-    shell.style.height = h + 'px';
-  }
-}
-
-let observer = null;
-function setupIntersectionObserver() {
-  if (observer) observer.disconnect();
-  state.visiblePages = new Set();
-  observer = new IntersectionObserver(
-    (entries) => {
-      // O(entries) update, never a full re-scan of every page shell —
-      // this is what keeps scrolling smooth on large documents.
-      const changes = entries.map((e) => ({
-        page: Number(e.target.dataset.page),
-        isIntersecting: e.isIntersecting,
-      }));
-      state.visiblePages = applyIntersectionEntries(state.visiblePages, changes);
-      scheduleRenderPass();
-    },
-    { root: els.scroll, rootMargin: '800px 0px', threshold: 0.01 }
-  );
-  for (const shell of els.pagesContainer.children) observer.observe(shell);
-}
-
-let renderPassScheduled = false;
-function scheduleRenderPass() {
-  if (renderPassScheduled) return;
-  renderPassScheduled = true;
-  requestAnimationFrame(() => {
-    renderPassScheduled = false;
-    renderVisiblePages();
-  });
-}
-
-function getVisiblePageNumbers() {
-  return state.visiblePages.size ? [...state.visiblePages] : [state.currentPage];
-}
-
-function renderVisiblePages() {
-  const visible = getVisiblePageNumbers();
-  if (visible.length) {
-    const sorted = [...visible].sort((a, b) => a - b);
-    state.currentPage = sorted[Math.floor(sorted.length / 2)];
-    updatePageIndicator();
-    recentStore.updatePosition(state.fileMeta.name, state.currentPage).catch(() => {});
-  }
-
-  const priorities = computePagePriorities({
-    visible,
-    total: state.totalPages,
-    adjacent: 1,
-    lookahead: 2,
-  });
-
-  for (const [pageStr, priority] of Object.entries(priorities)) {
-    const page = Number(pageStr);
-    if (state.renderedPages.has(page)) continue;
-    renderQueue.add(page, () => renderPage(page, priority));
-  }
-
-  const toRelease = pagesToRelease({ rendered: state.renderedPages, visible, keepRadius: 4 });
-  for (const page of toRelease) releasePage(page);
-}
-
-async function renderPage(pageNum, priority) {
-  if (state.renderedPages.has(pageNum)) return;
-  const shell = els.pagesContainer.children[pageNum - 1];
-  if (!shell) return;
-  shell.classList.add('is-loading');
-  try {
-    const page = await state.pdfDoc.getPage(pageNum);
-    const dpr = Math.min(2, window.devicePixelRatio || 1);
-    const logicalViewport = page.getViewport({ scale: state.scale }); // CSS-pixel size, always
-    let renderScale = state.scale * dpr;
-    const rawViewport = page.getViewport({ scale: renderScale });
-    const MAX_CANVAS_DIMENSION = 3000; // perf safety net at extreme zoom
-    const overshoot = Math.max(rawViewport.width, rawViewport.height) / MAX_CANVAS_DIMENSION;
-    if (overshoot > 1) renderScale /= overshoot;
-    const viewport = page.getViewport({ scale: renderScale });
-    const canvas = document.createElement('canvas');
-    canvas.width = viewport.width;
-    canvas.height = viewport.height;
-    canvas.style.width = logicalViewport.width + 'px';
-    canvas.style.height = logicalViewport.height + 'px';
-    const ctx = canvas.getContext('2d');
-    const renderTask = page.render({ canvasContext: ctx, viewport });
-    await renderTask.promise;
-
-    shell.innerHTML = '';
-    shell.appendChild(canvas);
-    shell.classList.remove('is-loading');
-    state.renderedPages.add(pageNum);
-
-    if (priority === 'high' || priority === 'medium') {
-      extractTextForPage(pageNum, page).catch(() => {});
-    }
-  } catch (err) {
-    shell.classList.remove('is-loading');
-  }
-}
-
-async function extractTextForPage(pageNum, page) {
-  if (state.pageTextCache.has(pageNum)) return;
-  const content = await page.getTextContent();
-  const text = content.items.map((i) => i.str).join(' ');
-  state.pageTextCache.set(pageNum, text);
-}
-
-function releasePage(pageNum) {
-  const shell = els.pagesContainer.children[pageNum - 1];
-  if (shell) shell.innerHTML = '';
-  state.renderedPages.delete(pageNum);
-  renderQueue.cancel(pageNum);
-}
-
-function scrollToPage(pageNum, { instant } = {}) {
-  const shell = els.pagesContainer.children[pageNum - 1];
-  if (!shell) return;
-  els.scroll.scrollTo({ top: shell.offsetTop - 8, behavior: instant ? 'auto' : 'smooth' });
 }
 
 function updatePageIndicator() {
   els.pageIndicator.textContent = `${state.currentPage} / ${state.totalPages}`;
 }
 
-// ---------- Navigation ----------
-
-els.prevPageBtn.addEventListener('click', () => {
-  state.currentPage = prevPage(state.currentPage, state.totalPages);
-  scrollToPage(state.currentPage);
+let saveTimer;
+function onPage(page) {
+  if (page === state.currentPage) return;
+  state.currentPage = page;
   updatePageIndicator();
-});
+  clearTimeout(saveTimer);
+  const { name } = state.fileMeta;
+  saveTimer = setTimeout(() => recentStore.updatePosition(name, page).catch(() => {}), 400);
+}
 
-els.nextPageBtn.addEventListener('click', () => {
-  state.currentPage = nextPage(state.currentPage, state.totalPages);
-  scrollToPage(state.currentPage);
+function scrollToPage(page) {
+  state.currentPage = clampPage(page, state.totalPages);
+  view.goTo(state.currentPage);
   updatePageIndicator();
-});
-
-// ---------- Zoom ----------
-//
-// The thing that made zoom feel laggy was re-rendering every PDF
-// canvas on every pinch-move frame. Instead: a pinch/step only updates
-// a cheap CSS transform on the already-rendered pages (instant, free)
-// and the real re-render (which re-layouts shells and redraws
-// canvases at the new resolution) is committed once, after a short
-// pause or when the gesture ends.
-
-let zoomCommitTimer = null;
-
-function previewZoom() {
-  const factor = previewTransformFactor(state.scale, state.committedScale);
-  els.pagesContainer.style.transformOrigin = 'top center';
-  els.pagesContainer.style.transition = 'transform 100ms ease';
-  els.pagesContainer.style.transform = `scale(${factor})`;
 }
-
-function scheduleZoomCommit(delay = 220) {
-  clearTimeout(zoomCommitTimer);
-  zoomCommitTimer = setTimeout(commitZoom, delay);
-}
-
-async function commitZoom() {
-  clearTimeout(zoomCommitTimer);
-  if (!state.pdfDoc) return;
-  els.pagesContainer.style.transition = '';
-  els.pagesContainer.style.transform = '';
-  const first = await state.pdfDoc.getPage(1);
-  const viewport = first.getViewport({ scale: 1 });
-  applyScaleToShells(viewport);
-  state.committedScale = state.scale;
-  const toRerender = [...state.renderedPages];
-  for (const p of toRerender) releasePage(p);
-  renderVisiblePages();
-}
-
-function stepZoom(delta) {
-  state.scale = nextScale(state.scale, delta);
-  previewZoom();
-  scheduleZoomCommit();
-}
-
-els.zoomInBtn.addEventListener('click', () => stepZoom(0.25));
-els.zoomOutBtn.addEventListener('click', () => stepZoom(-0.25));
-
-// Pinch-to-zoom (two-pointer) and double-tap zoom.
-(function setupTouchZoom() {
-  let gestureStartDistance = null;
-  let gestureStartScale = 1;
-
-  els.scroll.addEventListener(
-    'touchstart',
-    (e) => {
-      if (e.touches.length === 2) {
-        gestureStartDistance = distanceBetween(e.touches[0], e.touches[1]);
-        gestureStartScale = state.scale;
-        clearTimeout(zoomCommitTimer);
-      }
-    },
-    { passive: true }
-  );
-
-  els.scroll.addEventListener(
-    'touchmove',
-    (e) => {
-      if (e.touches.length === 2 && gestureStartDistance) {
-        const d = distanceBetween(e.touches[0], e.touches[1]);
-        state.scale = pinchScale(gestureStartScale, d / gestureStartDistance);
-        previewZoom(); // instant visual feedback, no canvas re-render mid-gesture
-      }
-    },
-    { passive: true }
-  );
-
-  els.scroll.addEventListener('touchend', (e) => {
-    if (e.touches.length < 2 && gestureStartDistance) {
-      gestureStartDistance = null;
-      commitZoom(); // commit immediately on release — no debounce delay
-    }
-  });
-
-  let lastTap = 0;
-  els.scroll.addEventListener('touchend', (e) => {
-    const now = Date.now();
-    if (now - lastTap < 300) {
-      state.scale = nextScale(state.scale, state.scale < 1.5 ? 0.5 : -0.5);
-      previewZoom();
-      commitZoom();
-    }
-    lastTap = now;
-  });
-
-  function distanceBetween(a, b) {
-    return Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY);
-  }
-})();
-
-// ---------- Toolbar auto-hide ----------
 
 function setToolbarsVisible(visible) {
-  state.toolbarsVisible = visible;
   els.toolbarTop.classList.toggle('is-hidden', !visible);
   els.toolbarBottom.classList.toggle('is-hidden', !visible);
 }
 
-els.scroll.addEventListener('click', () => setToolbarsVisible(!state.toolbarsVisible));
+const view = new PdfView(els.scroll, els.pagesContainer, {
+  onPage,
+  onTap: () => setToolbarsVisible(els.toolbarTop.classList.contains('is-hidden')),
+});
 
-// ---------- Search ----------
+els.prevPageBtn.addEventListener('click', () => scrollToPage(prevPage(state.currentPage, state.totalPages)));
+els.nextPageBtn.addEventListener('click', () => scrollToPage(nextPage(state.currentPage, state.totalPages)));
+els.zoomInBtn.addEventListener('click', () => view.zoomBy(1.25));
+els.zoomOutBtn.addEventListener('click', () => view.zoomBy(0.8));
+
+document.addEventListener('keydown', (e) => {
+  if (!state.pdfDoc || !(e.ctrlKey || e.metaKey)) return;
+  if (e.key === '+' || e.key === '=') view.zoomBy(1.25);
+  else if (e.key === '-') view.zoomBy(0.8);
+  else if (e.key === '0') view.setScale(view.fitScale());
+  else return;
+  e.preventDefault();
+});
+
 
 els.searchBtn.addEventListener('click', () => {
   closeMoreMenu();
@@ -467,7 +205,7 @@ els.searchClose.addEventListener('click', (e) => {
 });
 
 function closeSearch() {
-  els.searchInput.blur(); // mobile keyboards can otherwise eat the first tap on anything nearby
+  els.searchInput.blur();
   els.searchBar.classList.remove('is-open');
   state.searchResults = [];
   state.searchIndex = -1;
@@ -523,10 +261,7 @@ function updateSearchCount() {
 
 function jumpToSearchResult() {
   const match = state.searchResults[state.searchIndex];
-  if (!match) return;
-  state.currentPage = match.page;
-  scrollToPage(match.page);
-  updatePageIndicator();
+  if (match) scrollToPage(match.page);
 }
 
 els.searchNext.addEventListener('click', () => {
@@ -541,7 +276,6 @@ els.searchPrev.addEventListener('click', () => {
   jumpToSearchResult();
 });
 
-// ---------- More menu (the three-dot button) ----------
 
 els.moreBtn.addEventListener('click', (e) => {
   e.stopPropagation();
@@ -609,7 +343,6 @@ async function shareDocument() {
   }
 }
 
-// ---------- File opening ----------
 
 els.openBtn.addEventListener('click', () => els.fileInput.click());
 
@@ -627,21 +360,12 @@ async function loadFile(file) {
 }
 
 ['dragover', 'dragenter'].forEach((evt) =>
-  els.dropzone.addEventListener(evt, (e) => {
-    e.preventDefault();
-    els.dropzone.classList.add('is-dragover');
-  })
+  els.dropzone.addEventListener(evt, () => els.dropzone.classList.add('is-dragover'))
 );
 ['dragleave', 'drop'].forEach((evt) =>
   els.dropzone.addEventListener(evt, () => els.dropzone.classList.remove('is-dragover'))
 );
-els.dropzone.addEventListener('drop', async (e) => {
-  e.preventDefault();
-  const file = e.dataTransfer?.files?.[0];
-  if (file) await loadFile(file);
-});
 
-// Also allow dropping anywhere on the home screen.
 els.home.addEventListener('dragover', (e) => e.preventDefault());
 els.home.addEventListener('drop', async (e) => {
   e.preventDefault();
@@ -657,7 +381,6 @@ els.backBtn.addEventListener('click', () => {
   renderRecentList();
 });
 
-// ---------- Recent list ----------
 
 async function renderRecentList() {
   const list = await recentStore.list().catch(() => []);
@@ -680,7 +403,6 @@ function escapeHtml(s) {
   return d.innerHTML;
 }
 
-// ---------- Settings ----------
 
 els.settingsBtn.addEventListener('click', openSettings);
 els.sheetBackdrop.addEventListener('click', closeSettings);
@@ -719,7 +441,7 @@ function applySetting(setting, value) {
     document.documentElement.dataset.theme = value === 'system' ? '' : value;
     if (value === 'system') delete document.documentElement.dataset.theme;
   } else if (setting === 'zoomMode') {
-    state.zoomMode = value;
+    view.setMode(value);
   } else if (setting === 'keepAwake') {
     state.keepAwake = value === 'on';
     toggleWakeLock(state.keepAwake);
@@ -739,13 +461,6 @@ async function toggleWakeLock(on) {
   }
 }
 
-// ---------- Resize ----------
-
-window.addEventListener('resize', () => {
-  if (state.pdfDoc) commitZoom();
-});
-
-// ---------- Boot ----------
 
 async function boot() {
   registerServiceWorker();

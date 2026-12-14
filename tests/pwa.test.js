@@ -50,7 +50,7 @@ test('manifest declares a share_target for PDFs', () => {
   assert.ok(fileEntry.accept.includes('application/pdf'));
 });
 
-test('manifest prefers portrait orientation', () => {
+test('manifest prefers any orientation', () => {
   const m = loadManifest();
-  assert.equal(m.orientation, 'portrait-primary');
+  assert.equal(m.orientation, 'any');
 });

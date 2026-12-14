@@ -4,11 +4,10 @@
   "description": "Minimal offline-first PDF viewer PWA. Vanilla JS, PDF.js, Cloudflare Pages.",
   "type": "module",
   "scripts": {
-    "test": "node --test",
-    "build": "node scripts/build.js"
+    "test": "node --test"
   },
   "license": "MIT",
   "dependencies": {
-    "pdfjs-dist": "^4.10.38"
+    "pdfjs-dist": "4.10.38"
   }
 }

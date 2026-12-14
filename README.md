@@ -9,7 +9,7 @@ npm install
 npm test
 ```
 
-47 tests, Node's built-in test runner (`node --test`), no test framework dependency.
+Tests use, Node's built-in test runner (`node --test`), no test framework dependency.
 Covers: navigation, lazy-render priority/queue, search, recent-files storage, PDF
 signature/size validation, manifest validity.
 
@@ -63,7 +63,7 @@ sw.js                  service worker: app-shell cache + share-target handling
 css/style.css          all styles — CSS vars for theme, solid colors only
 js/
   navigation.js        pure page-nav logic            (tested)
-  renderer.js           render priority + queue        (tested)
+  viewer.js             rendering, zoom and gestures
   search.js            pure text search over pages     (tested)
   storage.js           recent-files metadata storage   (tested, IDB injected)
   fileValidation.js    PDF signature/size validation   (tested)
