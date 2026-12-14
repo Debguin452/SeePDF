@@ -14,6 +14,8 @@ import kotlin.math.*
 class PdfView(context: Context, private val prefs: Prefs) : View(context) {
     var onPage: (Int, Int) -> Unit = { _, _ -> }
     var onTap: () -> Unit = {}
+    var canvasColor = Color.LTGRAY
+    private var points = 595
     var page = 0
         private set
     val count get() = ratios.size
@@ -48,8 +50,14 @@ class PdfView(context: Context, private val prefs: Prefs) : View(context) {
 
     private val gap get() = intArrayOf(8, 0, 24)[prefs[Option.GAP]] * density
     private val maxZoom get() = floatArrayOf(8f, 5f, 12f)[prefs[Option.MAX_ZOOM]]
+    private val inset get() = 60 * density
     private val fitZoom: Float
-        get() = if (prefs[Option.FIT] == 0 || count == 0 || width == 0) 1f else min(1f, height / (width * ratios[0]))
+        get() = when {
+            count == 0 || width == 0 -> 1f
+            prefs[Option.FIT] == 1 -> min(1f, (height - inset * 2) / (width * ratios[0]))
+            prefs[Option.FIT] == 2 -> points * density * 4 / 3 / width
+            else -> 1f
+        }
     private val originX get() = if (zoom < 1f) width * (1 - zoom) / 2 else -ox
 
     fun open(file: ParcelFileDescriptor, first: Int, onError: () -> Unit) {
@@ -61,8 +69,10 @@ class PdfView(context: Context, private val prefs: Prefs) : View(context) {
                 val pdf = PdfRenderer(file)
                 renderer = pdf
                 val sizes = FloatArray(pdf.pageCount) { i -> pdf.openPage(i).use { it.height.toFloat() / it.width } }
+                val first0 = pdf.openPage(0).use { it.width }
                 post {
                     if (current != generation) return@post
+                    points = first0
                     ratios = sizes
                     startPage = first.coerceIn(0, max(0, sizes.size - 1))
                     reset()
@@ -80,7 +90,7 @@ class PdfView(context: Context, private val prefs: Prefs) : View(context) {
     }
 
     private fun applyColours() {
-        setBackgroundColor(intArrayOf(0xFF808080.toInt(), Color.BLACK, Color.WHITE)[prefs[Option.BACKGROUND]])
+        setBackgroundColor(intArrayOf(canvasColor, Color.BLACK, Color.WHITE)[prefs[Option.BACKGROUND]])
         paint.colorFilter = when (prefs[Option.PAGES]) {
             1 -> ColorMatrixColorFilter(floatArrayOf(-1f, 0f, 0f, 0f, 255f, 0f, -1f, 0f, 0f, 255f, 0f, 0f, -1f, 0f, 255f, 0f, 0f, 0f, 1f, 0f))
             2 -> ColorMatrixColorFilter(ColorMatrix().apply { setScale(1f, 0.93f, 0.8f, 1f) })
@@ -90,9 +100,9 @@ class PdfView(context: Context, private val prefs: Prefs) : View(context) {
 
     private fun reset() {
         if (width == 0) return
-        var y = 0f
+        var y = inset
         tops = FloatArray(count) { i -> y.also { y += width * ratios[i] + gap } }
-        total = y - gap
+        total = y - gap + inset
         cache.evictAll()
         pending.clear()
         details = emptyList()
@@ -111,9 +121,11 @@ class PdfView(context: Context, private val prefs: Prefs) : View(context) {
     fun go(index: Int) {
         if (count == 0) return
         scroller.forceFinished(true)
-        oy = tops[index.coerceIn(0, count - 1)] * zoom
+        oy = (tops[index.coerceIn(0, count - 1)] - inset) * zoom
         changed()
     }
+
+    fun zoomBy(factor: Float) = zoomTo(zoom * factor, width / 2f, height / 2f)
 
     fun scrollScreen(direction: Int) {
         scroller.startScroll(ox.toInt(), oy.toInt(), 0, (direction * height * 0.9f).toInt(), 250)

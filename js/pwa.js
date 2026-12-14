@@ -8,6 +8,14 @@ export function registerServiceWorker() {
 }
 
 export function initInstallPrompt(pillEl) {
+  if (/Android/i.test(navigator.userAgent)) {
+    pillEl.hidden = false;
+    pillEl.addEventListener('click', () => {
+      location.href = 'https://github.com/Debguin452/SeePDF/releases/latest/download/SeePDF.apk';
+    });
+    return;
+  }
+
   let deferredPrompt = null;
 
   window.addEventListener('beforeinstallprompt', (e) => {

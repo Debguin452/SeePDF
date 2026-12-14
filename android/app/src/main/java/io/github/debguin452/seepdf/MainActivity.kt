@@ -2,6 +2,11 @@ package io.github.debguin452.seepdf
 
 import android.app.Activity
 import android.app.AlertDialog
+import android.app.Dialog
+import android.content.res.Configuration
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
+import android.text.TextUtils
 import android.content.Intent
 import android.content.pm.ActivityInfo
 import android.net.Uri
@@ -10,34 +15,42 @@ import android.print.*
 import android.provider.OpenableColumns
 import android.text.InputType
 import android.view.*
-import android.widget.EditText
-import android.widget.Toast
+import android.widget.*
 import java.io.File
 
 class MainActivity : Activity() {
     private lateinit var prefs: Prefs
     private lateinit var view: PdfView
     private var uri: Uri? = null
+    private var dark = false
+    private lateinit var home: View
+    private lateinit var viewer: View
+    private lateinit var topBar: LinearLayout
+    private lateinit var bottomBar: LinearLayout
+    private lateinit var recentList: LinearLayout
+    private lateinit var name: TextView
+    private lateinit var indicator: TextView
+    private val accent = 0xFFFACC15.toInt()
+    private val paper get() = if (dark) 0xFF262626.toInt() else 0xFFFFFFFF.toInt()
+    private val soft get() = if (dark) 0xFF1F1F1F.toInt() else 0xFFF5F5F5.toInt()
+    private val ink get() = if (dark) 0xFFF5F5F5.toInt() else 0xFF171717.toInt()
+    private val muted get() = if (dark) 0xFFA3A3A3.toInt() else 0xFF737373.toInt()
 
     override fun onCreate(state: Bundle?) {
         prefs = Prefs(this)
-        setTheme(
-            intArrayOf(
-                android.R.style.Theme_DeviceDefault_DayNight,
-                android.R.style.Theme_DeviceDefault_Light_DarkActionBar,
-                android.R.style.Theme_DeviceDefault
-            )[prefs[Option.THEME]]
-        )
+        val choice = prefs[Option.THEME]
+        val night = resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES
+        dark = choice == 1 || (choice == 2 && night)
+        setTheme(if (dark) android.R.style.Theme_DeviceDefault_NoActionBar else android.R.style.Theme_DeviceDefault_Light_NoActionBar)
         super.onCreate(state)
+        window.statusBarColor = paper
         view = PdfView(this, prefs)
-        view.onPage = { page, count ->
-            actionBar?.subtitle = if (prefs[Option.NUMBER] == 0) "${page + 1} / $count" else null
-        }
-        view.onTap = {
-            if (uri == null) pick()
-            else if (prefs[Option.IMMERSIVE] == 0) fullScreen(actionBar?.isShowing == true)
-        }
-        setContentView(view)
+        view.canvasColor = soft
+        view.onPage = { page, count -> indicator.text = if (prefs[Option.NUMBER] == 0) "${page + 1} / $count" else "" }
+        view.onTap = { if (prefs[Option.IMMERSIVE] == 0) bars(topBar.visibility != View.VISIBLE) }
+        build()
+        bars(true)
+        fillRecent()
         applyWindow()
         val saved = state?.getString("uri")?.let(Uri::parse)
         if (saved != null) open(saved, state.getInt("page")) else handle(intent)
@@ -68,7 +81,7 @@ class MainActivity : Activity() {
     }
 
     private fun savePage() {
-        uri?.let { prefs.store.edit().putInt("page:$it", view.page).apply() }
+        uri?.let { if (view.count > 0) prefs.store.edit().putInt("page:$it", view.page).putInt("count:$it", view.count).apply() }
     }
 
     private fun nameOf(target: Uri) = runCatching {
@@ -89,9 +102,13 @@ class MainActivity : Activity() {
             runOnUiThread {
                 if (file == null) return@runOnUiThread fail()
                 uri = target
-                title = nameOf(target)
+                val shown = nameOf(target)
+                title = shown
+                name.text = shown
+                prefs.store.edit().putString("name:$target", shown).apply()
+                showViewer()
                 prefs.recent = listOf(target.toString()) + (prefs.recent - target.toString())
-                view.open(file, first) { fail() }
+                view.open(file, first) { showHome(); fail() }
             }
         }.start()
     }
@@ -109,29 +126,173 @@ class MainActivity : Activity() {
         open(target)
     }
 
-    override fun onCreateOptionsMenu(menu: Menu): Boolean {
-        listOf("Open", "Recent", "Go to page", "Share", "Print", "Settings").forEachIndexed { i, label -> menu.add(0, i, i, label) }
-        return true
+    private fun dp(n: Int) = (n * resources.displayMetrics.density).toInt()
+    private fun shape(color: Int, radius: Int) = GradientDrawable().apply { setColor(color); cornerRadius = dp(radius).toFloat() }
+    private fun row() = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
+    private fun column() = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER_HORIZONTAL }
+
+    private fun label(value: String, size: Float, color: Int = ink) = TextView(this).apply {
+        text = value
+        textSize = size
+        setTextColor(color)
     }
 
-    override fun onOptionsItemSelected(item: MenuItem): Boolean {
-        when (item.itemId) {
-            0 -> pick()
-            1 -> recent()
-            2 -> jump()
-            3 -> share()
-            4 -> print()
-            5 -> settings()
+    private fun icon(res: Int, name: String, action: (View) -> Unit) = ImageButton(this).apply {
+        setImageResource(res)
+        setColorFilter(ink)
+        background = null
+        contentDescription = name
+        layoutParams = LinearLayout.LayoutParams(dp(44), dp(44))
+        setOnClickListener(action)
+    }
+
+    private fun build() {
+        val logo = ImageView(this).apply {
+            setImageResource(R.drawable.ic_file)
+            setColorFilter(0xFF171717.toInt())
+            background = shape(accent, 22)
+            setPadding(dp(22), dp(22), dp(22), dp(22))
         }
-        return true
+        val openButton = label("Open PDF", 16f, 0xFF171717.toInt()).apply {
+            typeface = Typeface.DEFAULT_BOLD
+            background = shape(accent, 99)
+            setPadding(dp(32), dp(14), dp(32), dp(14))
+            setOnClickListener { pick() }
+        }
+        recentList = column()
+        val center = column().apply {
+            gravity = Gravity.CENTER
+            setPadding(dp(24), dp(24), dp(24), dp(24))
+            addView(logo, dp(88), dp(88))
+            addView(label("SeePDF", 18f).apply { typeface = Typeface.DEFAULT_BOLD; setPadding(0, dp(20), 0, dp(20)) }, -2, -2)
+            addView(openButton, -2, -2)
+            addView(ScrollView(context).apply { addView(recentList) }, LinearLayout.LayoutParams(-1, resources.displayMetrics.heightPixels / 3).apply { topMargin = dp(24) })
+        }
+        home = FrameLayout(this).apply {
+            setBackgroundColor(paper)
+            addView(center)
+            addView(icon(R.drawable.ic_settings, "Settings") { settings() }, FrameLayout.LayoutParams(dp(44), dp(44), Gravity.TOP or Gravity.END))
+        }
+        name = label("", 15f).apply { typeface = Typeface.DEFAULT_BOLD; isSingleLine = true; ellipsize = TextUtils.TruncateAt.MIDDLE }
+        indicator = label("", 13f, muted).apply { gravity = Gravity.CENTER; minWidth = dp(72); setOnClickListener { jump() } }
+        topBar = row().apply {
+            setBackgroundColor(paper)
+            setPadding(dp(8), dp(6), dp(8), dp(6))
+            addView(icon(R.drawable.ic_back, "Back") { showHome() })
+            addView(name, LinearLayout.LayoutParams(0, -2, 1f))
+            addView(icon(R.drawable.ic_more, "More") { more(it) })
+        }
+        bottomBar = row().apply {
+            setBackgroundColor(paper)
+            gravity = Gravity.CENTER
+            setPadding(0, dp(6), 0, dp(6))
+            addView(icon(R.drawable.ic_prev, "Previous page") { view.go(view.page - 1) })
+            addView(indicator)
+            addView(icon(R.drawable.ic_next, "Next page") { view.go(view.page + 1) })
+            addView(icon(R.drawable.ic_zoom_out, "Zoom out") { view.zoomBy(0.8f) })
+            addView(icon(R.drawable.ic_zoom_in, "Zoom in") { view.zoomBy(1.25f) })
+        }
+        viewer = FrameLayout(this).apply {
+            addView(view)
+            addView(topBar, FrameLayout.LayoutParams(-1, -2, Gravity.TOP))
+            addView(bottomBar, FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM))
+        }
+        setContentView(FrameLayout(this).apply { addView(viewer); addView(home) })
     }
 
-    private fun recent() {
-        val list = prefs.recent
-        AlertDialog.Builder(this).setTitle("Recent")
-            .setItems(list.map { nameOf(Uri.parse(it)) }.toTypedArray()) { _, i -> open(Uri.parse(list[i])) }
-            .setNeutralButton("Clear") { _, _ -> prefs.recent = emptyList() }
-            .show()
+    private fun showViewer() {
+        home.visibility = View.GONE
+        bars(true)
+    }
+
+    private fun showHome() {
+        savePage()
+        uri = null
+        bars(true)
+        home.visibility = View.VISIBLE
+        fillRecent()
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun onBackPressed() {
+        if (uri != null) showHome() else super.onBackPressed()
+    }
+
+    private fun fillRecent() {
+        recentList.removeAllViews()
+        for (entry in prefs.recent) {
+            val item = row().apply {
+                background = shape(soft, 10)
+                setPadding(dp(14), dp(12), dp(14), dp(12))
+                addView(label(prefs.store.getString("name:$entry", "document.pdf")!!, 14f).apply { isSingleLine = true }, LinearLayout.LayoutParams(0, -2, 1f))
+                addView(label("p.${prefs.store.getInt("page:$entry", 0) + 1}/${prefs.store.getInt("count:$entry", 1)}", 12f, muted))
+                setOnClickListener { open(Uri.parse(entry)) }
+                setOnLongClickListener { prefs.recent = prefs.recent - entry; fillRecent(); true }
+            }
+            recentList.addView(item, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) })
+        }
+    }
+
+    private fun more(anchor: View) {
+        val menu = PopupMenu(this, anchor)
+        val actions = listOf<Pair<String, () -> Unit>>(
+            "Document info" to { Toast.makeText(this, "${name.text} · ${view.count} pages", Toast.LENGTH_LONG).show() },
+            "Go to page" to { jump() },
+            "Full screen" to { bars(false) },
+            "Print" to { print() },
+            "Share" to { share() },
+            "Settings" to { settings() }
+        )
+        actions.forEachIndexed { i, (title, _) -> menu.menu.add(0, i, i, title) }
+        menu.setOnMenuItemClickListener { actions[it.itemId].second(); true }
+        menu.show()
+    }
+
+    private fun settings() {
+        val dialog = Dialog(this)
+        val list = column().apply { setPadding(dp(20), dp(12), dp(20), dp(24)) }
+        for (option in Option.entries) {
+            val group = row().apply { background = shape(soft, 8); setPadding(dp(2), dp(2), dp(2), dp(2)) }
+            fun paint() {
+                for (i in 0 until group.childCount) {
+                    val selected = i == prefs[option]
+                    (group.getChildAt(i) as TextView).apply {
+                        background = if (selected) shape(accent, 6) else null
+                        setTextColor(if (selected) 0xFF171717.toInt() else ink)
+                    }
+                }
+            }
+            option.labels.forEachIndexed { i, value ->
+                group.addView(label(value, 12f).apply {
+                    setPadding(dp(9), dp(7), dp(9), dp(7))
+                    setOnClickListener {
+                        prefs[option] = i
+                        paint()
+                        if (option == Option.THEME) {
+                            dialog.dismiss()
+                            recreate()
+                        } else {
+                            applyWindow()
+                            view.refresh()
+                        }
+                    }
+                })
+            }
+            paint()
+            list.addView(row().apply {
+                setPadding(0, dp(10), 0, dp(10))
+                addView(label(option.title, 14f), LinearLayout.LayoutParams(0, -2, 1f))
+                addView(group)
+            }, -1, -2)
+        }
+        dialog.requestWindowFeature(Window.FEATURE_NO_TITLE)
+        dialog.setContentView(ScrollView(this).apply { addView(list) })
+        dialog.window?.apply {
+            setBackgroundDrawable(shape(paper, 18))
+            setGravity(Gravity.BOTTOM)
+            setLayout(-1, resources.displayMetrics.heightPixels * 7 / 10)
+        }
+        dialog.show()
     }
 
     private fun jump() {
@@ -169,30 +330,6 @@ class MainActivity : Activity() {
         }, null)
     }
 
-    private fun settings() {
-        val rows = Option.entries.map { "${it.title}: ${it.labels[prefs[it]]}" }.toTypedArray()
-        AlertDialog.Builder(this).setTitle("Settings")
-            .setItems(rows) { _, i -> choose(Option.entries[i]) }
-            .setPositiveButton("Done", null)
-            .show()
-    }
-
-    private fun choose(option: Option) {
-        AlertDialog.Builder(this).setTitle(option.title)
-            .setSingleChoiceItems(arrayOf(*option.labels), prefs[option]) { dialog, value ->
-                prefs[option] = value
-                dialog.dismiss()
-                if (option == Option.THEME) recreate()
-                else {
-                    applyWindow()
-                    view.refresh()
-                    invalidateOptionsMenu()
-                    settings()
-                }
-            }
-            .show()
-    }
-
     private fun applyWindow() {
         requestedOrientation = intArrayOf(
             ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED,
@@ -203,10 +340,13 @@ class MainActivity : Activity() {
     }
 
     @Suppress("DEPRECATION")
-    private fun fullScreen(on: Boolean) {
-        if (on) actionBar?.hide() else actionBar?.show()
-        window.decorView.systemUiVisibility =
-            if (on) View.SYSTEM_UI_FLAG_FULLSCREEN or View.SYSTEM_UI_FLAG_HIDE_NAVIGATION or View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY else 0
+    private fun bars(visible: Boolean) {
+        val state = if (visible) View.VISIBLE else View.GONE
+        topBar.visibility = state
+        bottomBar.visibility = state
+        window.decorView.systemUiVisibility = if (!visible) {
+            View.SYSTEM_UI_FLAG_FULLSCREEN or View.SYSTEM_UI_FLAG_HIDE_NAVIGATION or View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
+        } else if (dark) 0 else View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR
     }
 
     override fun onKeyDown(code: Int, event: KeyEvent): Boolean {
