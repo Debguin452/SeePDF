@@ -1,0 +1,132 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+<title>SeePDF</title>
+<meta name="description" content="Instant, offline PDF viewer." />
+<meta name="theme-color" content="#FACC15" />
+<link rel="manifest" href="manifest.webmanifest" />
+<link rel="icon" href="icons/favicon.svg" type="image/svg+xml" />
+<link rel="apple-touch-icon" href="icons/apple-touch-icon.png" />
+<link rel="stylesheet" href="css/style.css" />
+</head>
+<body>
+
+<!-- ============ HOME SCREEN ============ -->
+<section id="home" class="screen">
+  <button id="settings-btn" class="icon-btn" aria-label="Settings" type="button">
+    <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+      <circle cx="12" cy="12" r="3"/>
+      <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.6 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.6a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9c.14.32.33.62.57.88"/>
+    </svg>
+  </button>
+
+  <div class="home-icon" aria-hidden="true">
+    <svg viewBox="0 0 24 24" fill="none" stroke="#171717" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/>
+      <path d="M14 2v6h6"/>
+    </svg>
+  </div>
+  <h1 class="app-name">SeePDF</h1>
+
+  <button id="open-btn" class="open-btn" type="button">Open PDF</button>
+  <input id="file-input" type="file" accept="application/pdf,.pdf" class="sr-only" />
+
+  <div id="dropzone" class="dropzone">Drop a PDF here, or paste a link to try the demo.</div>
+
+  <div id="recent-list" class="recent-list" aria-label="Recently opened"></div>
+
+  <button id="install-pill" class="install-pill" type="button" hidden>Install app</button>
+</section>
+
+<!-- ============ VIEWER SCREEN ============ -->
+<section id="viewer" class="screen" hidden>
+  <div class="toolbar top" id="toolbar-top">
+    <button id="back-btn" aria-label="Back" type="button">
+      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 12H5"/><path d="M12 19l-7-7 7-7"/></svg>
+    </button>
+    <span class="filename" id="pdf-filename">document.pdf</span>
+    <button id="search-btn" aria-label="Search" type="button">
+      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.35-4.35"/></svg>
+    </button>
+    <button id="more-btn" aria-label="More options" aria-haspopup="true" aria-expanded="false" type="button">
+      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="5" r="1.2"/><circle cx="12" cy="12" r="1.2"/><circle cx="12" cy="19" r="1.2"/></svg>
+    </button>
+  </div>
+
+  <div id="more-menu" class="more-menu" hidden>
+    <button data-action="info" type="button">Document info</button>
+    <button data-action="fullscreen" type="button">Fullscreen</button>
+    <button data-action="print" type="button">Print</button>
+    <button data-action="share" type="button" id="more-share-btn" hidden>Share</button>
+  </div>
+
+  <div class="search-bar" id="search-bar">
+    <input id="search-input" type="text" placeholder="Search in document" enterkeyhint="search" />
+    <span class="search-count" id="search-count"></span>
+    <button id="search-prev" aria-label="Previous match" type="button">
+      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 15l-6-6-6 6"/></svg>
+    </button>
+    <button id="search-next" aria-label="Next match" type="button">
+      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"/></svg>
+    </button>
+    <button id="search-close" aria-label="Close search" type="button">
+      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18"/><path d="M6 6l12 12"/></svg>
+    </button>
+  </div>
+
+  <div id="pdf-scroll">
+    <div id="pdf-pages"></div>
+  </div>
+
+  <div class="toolbar bottom" id="toolbar-bottom">
+    <button id="prev-page-btn" aria-label="Previous page" type="button">
+      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 18l-6-6 6-6"/></svg>
+    </button>
+    <span class="page-indicator" id="page-indicator">1 / 1</span>
+    <button id="next-page-btn" aria-label="Next page" type="button">
+      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18l6-6-6-6"/></svg>
+    </button>
+    <button id="zoom-out-btn" aria-label="Zoom out" type="button">
+      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.35-4.35"/><path d="M8 11h6"/></svg>
+    </button>
+    <button id="zoom-in-btn" aria-label="Zoom in" type="button">
+      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.35-4.35"/><path d="M11 8v6"/><path d="M8 11h6"/></svg>
+    </button>
+  </div>
+</section>
+
+<!-- ============ SETTINGS SHEET ============ -->
+<div id="sheet-backdrop" class="sheet-backdrop" hidden></div>
+<div id="settings-sheet" class="sheet" hidden>
+  <div class="setting-row">
+    <span>Theme</span>
+    <div class="segmented" data-setting="theme">
+      <button data-value="light" type="button">Light</button>
+      <button data-value="dark" type="button">Dark</button>
+      <button data-value="system" type="button" aria-pressed="true">System</button>
+    </div>
+  </div>
+  <div class="setting-row">
+    <span>Zoom</span>
+    <div class="segmented" data-setting="zoomMode">
+      <button data-value="fit-width" type="button" aria-pressed="true">Fit width</button>
+      <button data-value="fit-page" type="button">Fit page</button>
+      <button data-value="actual" type="button">Actual size</button>
+    </div>
+  </div>
+  <div class="setting-row">
+    <span>Keep screen awake</span>
+    <div class="segmented" data-setting="keepAwake">
+      <button data-value="off" type="button" aria-pressed="true">Off</button>
+      <button data-value="on" type="button">On</button>
+    </div>
+  </div>
+</div>
+
+<div id="error-toast" class="error-toast" role="status"></div>
+
+<script type="module" src="js/app.js"></script>
+</body>
+</html>

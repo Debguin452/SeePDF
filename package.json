@@ -1,0 +1,14 @@
+{
+  "name": "SeePDF",
+  "version": "1.0.0",
+  "description": "Minimal offline-first PDF viewer PWA. Vanilla JS, PDF.js, Cloudflare Pages.",
+  "type": "module",
+  "scripts": {
+    "test": "node --test",
+    "build": "node scripts/build.js"
+  },
+  "license": "MIT",
+  "dependencies": {
+    "pdfjs-dist": "^4.10.38"
+  }
+}
