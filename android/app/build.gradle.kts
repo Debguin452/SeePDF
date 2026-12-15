@@ -42,4 +42,4 @@ val copyLicense by tasks.registering(Copy::class) {
     from(rootProject.file("../LICENSE"), rootProject.file("../THIRD_PARTY_NOTICES.txt"))
     into(layout.buildDirectory.dir("legal"))
 }
-tasks.named("preBuild") { dependsOn(copyLicense) }
+tasks.matching { it.name.startsWith("merge") && it.name.endsWith("Assets") }.configureEach { dependsOn(copyLicense) }

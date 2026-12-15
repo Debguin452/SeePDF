@@ -225,8 +225,11 @@ class MainActivity : Activity() {
             addView(logo, dp(88), dp(88))
             addView(label("SeePDF", 18f).apply { typeface = Typeface.DEFAULT_BOLD; setPadding(0, dp(20), 0, dp(20)) }, -2, -2)
             addView(openButton, -2, -2)
-            addView(Button(context).apply { text = "Images to PDF"; setOnClickListener { edit("images") } }, -2, -2)
-            addView(Button(context).apply { text = "Scan with camera"; setOnClickListener { edit("camera") } }, -2, -2)
+            val tools = Ui(this@MainActivity, prefs)
+            addView(row().apply {
+                addView(tools.pill("Images to PDF", R.drawable.ic_image, false) { edit("images") })
+                addView(tools.pill("Scan", R.drawable.ic_camera, false) { edit("camera") }, LinearLayout.LayoutParams(-2, -2).apply { marginStart = dp(10) })
+            }, LinearLayout.LayoutParams(-2, -2).apply { topMargin = dp(12) })
             addView(label("Privacy · Terms · Licences", 12f, muted).apply { setPadding(0, dp(12), 0, 0); setOnClickListener { showLegal() } }, -2, -2)
             addView(ScrollView(context).apply { addView(recentList) }, LinearLayout.LayoutParams(-1, resources.displayMetrics.heightPixels / 3).apply { topMargin = dp(24) })
         }

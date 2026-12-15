@@ -14,6 +14,7 @@ import android.os.ParcelFileDescriptor
 import android.provider.MediaStore
 import android.view.*
 import android.widget.*
+import android.util.LruCache
 import java.io.File
 import java.util.Collections
 import java.util.concurrent.Executors
@@ -44,16 +45,42 @@ class EditorActivity : Activity() {
         override fun getView(position: Int, old: View?, parent: ViewGroup) = card(position)
     }
 
+    private lateinit var ui: Ui
+    private lateinit var count: TextView
+    private val thumbs = object : LruCache<Item, Bitmap>(24 * 1024 * 1024) {
+        override fun sizeOf(key: Item, value: Bitmap) = value.byteCount
+    }
+
     override fun onCreate(state: Bundle?) {
+        ui = Ui(this, Prefs(this))
+        setTheme(ui.theme)
         super.onCreate(state)
-        val bar = LinearLayout(this).apply {
-            addView(button("+ Images") { pickImages() }, LinearLayout.LayoutParams(0, -2, 1f))
-            addView(button("+ Camera") { capture() }, LinearLayout.LayoutParams(0, -2, 1f))
-            addView(button("Save PDF") { chooseTarget() }, LinearLayout.LayoutParams(0, -2, 1f))
+        ui.system()
+        count = ui.label("", 12f, ui.muted)
+        val title = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            addView(ui.label("Edit pages", 15f, bold = true))
+            addView(count)
         }
-        val list = ListView(this).apply { adapter = this@EditorActivity.adapter }
+        val bar = LinearLayout(this).apply {
+            gravity = Gravity.CENTER_VERTICAL
+            setBackgroundColor(ui.paper)
+            setPadding(ui.dp(8), ui.dp(6), ui.dp(12), ui.dp(6))
+            addView(ui.icon(R.drawable.ic_back, "Back") { finish() })
+            addView(title, LinearLayout.LayoutParams(0, -2, 1f))
+            addView(ui.icon(R.drawable.ic_image, "Add images") { pickImages() })
+            addView(ui.icon(R.drawable.ic_camera, "Add from camera") { capture() })
+            addView(ui.pill("Save", R.drawable.ic_file, true) { chooseTarget() }, LinearLayout.LayoutParams(-2, -2).apply { marginStart = ui.dp(6) })
+        }
+        val list = ListView(this).apply {
+            adapter = this@EditorActivity.adapter
+            divider = null
+            clipToPadding = false
+            setPadding(ui.dp(12), ui.dp(8), ui.dp(12), ui.dp(24))
+        }
         setContentView(LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
+            setBackgroundColor(ui.soft)
             addView(bar)
             addView(list)
         })
@@ -63,46 +90,54 @@ class EditorActivity : Activity() {
             pdf = renderer
             repeat(renderer.pageCount) { items.add(Item(null, it)) }
         }
+        refreshCount()
         if (intent.action == "images") pickImages()
         if (intent.action == "camera") capture()
     }
 
-    private fun button(label: String, action: () -> Unit) = Button(this).apply {
-        text = label
-        isAllCaps = false
-        minWidth = 0
-        minimumWidth = 0
-        setOnClickListener { action() }
+    private fun refreshCount() {
+        count.text = if (items.size == 1) "1 page" else "${items.size} pages"
     }
 
     private fun card(position: Int): View {
         val item = items[position]
         val preview = ImageView(this).apply {
             adjustViewBounds = true
-            minimumHeight = 400
+            minimumHeight = ui.dp(160)
+            setBackgroundColor(Color.WHITE)
             contentDescription = "Page ${position + 1}"
         }
-        worker.execute {
+        val cached = thumbs.get(item)
+        if (cached != null) preview.setImageBitmap(cached) else worker.execute {
             val bitmap = runCatching { render(item, 600) }.getOrNull()
+            bitmap?.let { thumbs.put(item, it) }
             runOnUiThread { preview.setImageBitmap(bitmap) }
         }
         val tools = LinearLayout(this).apply {
-            fun tool(label: String, action: () -> Unit) = addView(button(label, action), LinearLayout.LayoutParams(0, -2, 1f))
-            tool("↑") { swap(position, position - 1) }
-            tool("↓") { swap(position, position + 1) }
-            tool("⟳") { update(position, item.copy(turn = (item.turn + 90) % 360)) }
-            tool("Filter") { filter(position) }
-            tool("Sign") { sign(position) }
-            tool("✕") {
+            gravity = Gravity.CENTER_VERTICAL
+            addView(ui.label("${position + 1}", 13f, ui.muted, true), LinearLayout.LayoutParams(0, -2, 1f).apply { marginStart = ui.dp(12) })
+            addView(ui.icon(R.drawable.ic_up, "Move up") { swap(position, position - 1) })
+            addView(ui.icon(R.drawable.ic_down, "Move down") { swap(position, position + 1) })
+            addView(ui.icon(R.drawable.ic_rotate, "Rotate") { update(position, item.copy(turn = (item.turn + 90) % 360)) })
+            addView(ui.icon(R.drawable.ic_sliders, "Filter") { filter(position) })
+            addView(ui.icon(R.drawable.ic_pen, "Sign") { sign(position) })
+            addView(ui.icon(R.drawable.ic_trash, "Delete") {
                 items.removeAt(position)
+                refreshCount()
                 adapter.notifyDataSetChanged()
-            }
+            })
         }
         return LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(24, 24, 24, 24)
+            background = ui.shape(ui.paper, 14)
+            setPadding(ui.dp(10), ui.dp(10), ui.dp(10), ui.dp(2))
             addView(preview, -1, -2)
             addView(tools)
+        }.let { inner ->
+            FrameLayout(this).apply {
+                setPadding(0, ui.dp(6), 0, ui.dp(6))
+                addView(inner)
+            }
         }
     }
 
@@ -119,7 +154,10 @@ class EditorActivity : Activity() {
 
     private fun filter(position: Int) {
         AlertDialog.Builder(this).setTitle("Filter")
-            .setItems(filters) { _, i -> update(position, items[position].copy(filter = i)) }
+            .setSingleChoiceItems(filters, items[position].filter) { dialog, i ->
+                update(position, items[position].copy(filter = i))
+                dialog.dismiss()
+            }
             .setNeutralButton("Apply current to all") { _, _ ->
                 val current = items[position].filter
                 items.indices.forEach { items[it] = items[it].copy(filter = current) }
@@ -236,6 +274,7 @@ class EditorActivity : Activity() {
         } else {
             data.data?.let(::save)
         }
+        refreshCount()
         adapter.notifyDataSetChanged()
     }
 
