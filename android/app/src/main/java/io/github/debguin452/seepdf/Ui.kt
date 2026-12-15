@@ -2,7 +2,9 @@ package io.github.debguin452.seepdf
 
 import android.app.Activity
 import android.content.res.Configuration
+import android.content.res.ColorStateList
 import android.graphics.Typeface
+import android.graphics.drawable.RippleDrawable
 import android.graphics.drawable.GradientDrawable
 import android.view.Gravity
 import android.view.View
@@ -29,6 +31,10 @@ class Ui(private val activity: Activity, prefs: Prefs) {
         cornerRadius = dp(radius).toFloat()
     }
 
+    fun ripple(color: Int, radius: Int) = RippleDrawable(
+        ColorStateList.valueOf(if (dark) 0x33FFFFFF else 0x22000000), shape(color, radius), shape(0xFFFFFFFF.toInt(), radius)
+    )
+
     fun label(value: String, size: Float, color: Int = ink, bold: Boolean = false) = TextView(activity).apply {
         text = value
         textSize = size
@@ -39,7 +45,7 @@ class Ui(private val activity: Activity, prefs: Prefs) {
     fun icon(res: Int, name: String, tint: Int = ink, action: (View) -> Unit) = ImageButton(activity).apply {
         setImageResource(res)
         setColorFilter(tint)
-        background = null
+        background = RippleDrawable(ColorStateList.valueOf(if (dark) 0x33FFFFFF else 0x22000000), null, GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(0xFFFFFFFF.toInt()) })
         contentDescription = name
         layoutParams = LinearLayout.LayoutParams(dp(44), dp(44))
         setOnClickListener(action)
@@ -51,7 +57,7 @@ class Ui(private val activity: Activity, prefs: Prefs) {
         compoundDrawablePadding = dp(8)
         setCompoundDrawablesRelativeWithIntrinsicBounds(res, 0, 0, 0)
         compoundDrawableTintList = android.content.res.ColorStateList.valueOf(color)
-        background = shape(if (primary) accent else soft, 99)
+        background = ripple(if (primary) accent else soft, 99)
         setPadding(dp(18), dp(11), dp(18), dp(11))
         setOnClickListener { action() }
     }

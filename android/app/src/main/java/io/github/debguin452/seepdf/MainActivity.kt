@@ -19,6 +19,7 @@ import android.print.*
 import android.provider.OpenableColumns
 import android.text.InputType
 import android.view.*
+import android.view.animation.DecelerateInterpolator
 import android.widget.*
 import java.io.File
 
@@ -51,8 +52,8 @@ class MainActivity : Activity() {
         window.statusBarColor = paper
         view = PdfView(this, prefs)
         view.canvasColor = soft
-        view.onPage = { page, count -> indicator.text = if (prefs[Option.NUMBER] == 0) "${page + 1} / $count" else "" }
-        view.onTap = { if (prefs[Option.IMMERSIVE] == 0) bars(topBar.visibility != View.VISIBLE) }
+        view.onPage = ::pageChanged
+        view.onTap = ::tapped
         if (state == null) cacheDir.listFiles()?.filter { it.name.startsWith("open") }?.forEach { it.delete() }
         build()
         bars(true)
@@ -70,14 +71,15 @@ class MainActivity : Activity() {
     @Suppress("DEPRECATION")
     private fun handle(intent: Intent) {
         val target = if (intent.action == Intent.ACTION_SEND) intent.getParcelableExtra<Uri>(Intent.EXTRA_STREAM) else intent.data
-        target?.let { open(it) }
+        val page = intent.getIntExtra("page", -1).takeIf { it >= 0 }
+        target?.let { open(it, page, intent.getStringExtra("password")) }
     }
 
     override fun onSaveInstanceState(out: Bundle) {
         super.onSaveInstanceState(out)
         uri?.let {
             out.putString("uri", it.toString())
-            out.putInt("page", view.page)
+            out.putInt("page", shown)
         }
     }
 
@@ -87,7 +89,7 @@ class MainActivity : Activity() {
     }
 
     private fun savePage() {
-        uri?.let { if (view.count > 0) prefs.store.edit().putInt("page:$it", view.page).putInt("count:$it", view.count).apply() }
+        uri?.let { if (view.count > 0) prefs.store.edit().putInt("page:$it", shown).putInt("count:$it", view.count).apply() }
     }
 
     private fun nameOf(target: Uri) = runCatching {
@@ -97,9 +99,60 @@ class MainActivity : Activity() {
     }.getOrNull() ?: target.lastPathSegment ?: "document.pdf"
 
     private var local: File? = null
+    private var book: BookView? = null
+    private var shown = 0
+    private var barsOn = true
+    private val ui by lazy { Ui(this, prefs) }
+    private lateinit var scrubber: Scrubber
+
+    private fun pageChanged(page: Int, count: Int) {
+        shown = page
+        scrubber.count = count
+        scrubber.page = page
+        indicator.text = if (prefs[Option.NUMBER] == 0) "${page + 1} / $count" else ""
+    }
+
+    private fun tapped() {
+        if (prefs[Option.IMMERSIVE] == 0) bars(!barsOn)
+    }
+
+    private fun goTo(page: Int) {
+        if (book != null) book?.go(page) else view.go(page)
+    }
+
+    private fun zoomBy(factor: Float) {
+        if (book != null) book?.zoomBy(factor) else view.zoomBy(factor)
+    }
+
+    private fun closeBook() {
+        book?.let {
+            viewer.let { v -> (v as FrameLayout).removeView(it) }
+            it.close()
+        }
+        book = null
+    }
+
+    private fun applyMode() {
+        closeBook()
+        val path = local?.path
+        val mode = prefs[Option.MODE]
+        if (mode == 0 || path == null) {
+            view.visibility = View.VISIBLE
+            if (view.count > 0) view.go(shown)
+            return
+        }
+        val created = runCatching { BookView(this, path, shown, mode == 2, prefs[Option.SOUND] == 0, soft) }.getOrNull() ?: return
+        created.onPage = ::pageChanged
+        created.onTap = ::tapped
+        (viewer as FrameLayout).addView(created, 1)
+        book = created
+        view.visibility = View.GONE
+        pageChanged(created.page, created.count)
+    }
 
     private fun open(target: Uri, page: Int? = null, password: String? = null) {
         savePage()
+        closeBook()
         val first = page ?: if (prefs[Option.RESUME] == 0) prefs.store.getInt("page:$target", 0) else 0
         Thread {
             var locked = false
@@ -141,9 +194,7 @@ class MainActivity : Activity() {
                 showViewer()
                 prefs.recent = listOf(target.toString()) + (prefs.recent - target.toString())
                 view.open(file, first) { showHome(); fail() }
-                if (page == null && prefs[Option.MODE] != 0) {
-                    startActivityForResult(Intent(this, BookActivity::class.java).putExtra("path", local!!.path).putExtra("page", first), 3)
-                }
+                applyMode()
             }
         }.start()
     }
@@ -164,22 +215,12 @@ class MainActivity : Activity() {
         startActivityForResult(intent, 2)
     }
 
-    private fun turnPages() {
-        val path = local?.path ?: return
-        if (view.count == 0) return
-        startActivityForResult(Intent(this, BookActivity::class.java).putExtra("path", path).putExtra("page", view.page), 3)
-    }
-
     private fun pick() {
         val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).setType("application/pdf").addCategory(Intent.CATEGORY_OPENABLE)
         startActivityForResult(intent, 1)
     }
 
     override fun onActivityResult(request: Int, result: Int, data: Intent?) {
-        if (request == 3) {
-            data?.let { view.go(it.getIntExtra("page", view.page)) }
-            return
-        }
         val target = data?.data ?: return
         runCatching { contentResolver.takePersistableUriPermission(target, Intent.FLAG_GRANT_READ_URI_PERMISSION) }
         open(target)
@@ -230,12 +271,12 @@ class MainActivity : Activity() {
                 addView(tools.pill("Images to PDF", R.drawable.ic_image, false) { edit("images") })
                 addView(tools.pill("Scan", R.drawable.ic_camera, false) { edit("camera") }, LinearLayout.LayoutParams(-2, -2).apply { marginStart = dp(10) })
             }, LinearLayout.LayoutParams(-2, -2).apply { topMargin = dp(12) })
-            addView(label("Privacy · Terms · Licences", 12f, muted).apply { setPadding(0, dp(12), 0, 0); setOnClickListener { showLegal() } }, -2, -2)
             addView(ScrollView(context).apply { addView(recentList) }, LinearLayout.LayoutParams(-1, resources.displayMetrics.heightPixels / 3).apply { topMargin = dp(24) })
         }
         home = FrameLayout(this).apply {
             setBackgroundColor(paper)
             addView(center)
+            addView(label("Privacy  ·  Terms  ·  Licences", 12f, muted).apply { setPadding(dp(16), dp(14), dp(16), dp(22)); setOnClickListener { showLegal() } }, FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL))
             addView(icon(R.drawable.ic_settings, "Settings") { settings() }, FrameLayout.LayoutParams(dp(44), dp(44), Gravity.TOP or Gravity.END))
         }
         name = label("", 15f).apply { typeface = Typeface.DEFAULT_BOLD; isSingleLine = true; ellipsize = TextUtils.TruncateAt.MIDDLE }
@@ -251,14 +292,16 @@ class MainActivity : Activity() {
             setBackgroundColor(paper)
             gravity = Gravity.CENTER
             setPadding(0, dp(6), 0, dp(6))
-            addView(icon(R.drawable.ic_prev, "Previous page") { view.go(view.page - 1) })
+            addView(icon(R.drawable.ic_prev, "Previous page") { goTo(shown - 1) })
             addView(indicator)
-            addView(icon(R.drawable.ic_next, "Next page") { view.go(view.page + 1) })
-            addView(icon(R.drawable.ic_zoom_out, "Zoom out") { view.zoomBy(0.8f) })
-            addView(icon(R.drawable.ic_zoom_in, "Zoom in") { view.zoomBy(1.25f) })
+            addView(icon(R.drawable.ic_next, "Next page") { goTo(shown + 1) })
+            addView(icon(R.drawable.ic_zoom_out, "Zoom out") { zoomBy(0.8f) })
+            addView(icon(R.drawable.ic_zoom_in, "Zoom in") { zoomBy(1.25f) })
         }
         viewer = FrameLayout(this).apply {
             addView(view)
+            scrubber = Scrubber(context, accent, if (dark) 0x33FFFFFF else 0x33000000, 0xFF171717.toInt()).apply { onSeek = { goTo(it) } }
+            addView(scrubber, FrameLayout.LayoutParams(dp(56), -1, Gravity.END).apply { topMargin = dp(64); bottomMargin = dp(64) })
             addView(topBar, FrameLayout.LayoutParams(-1, -2, Gravity.TOP))
             addView(bottomBar, FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM))
         }
@@ -266,7 +309,7 @@ class MainActivity : Activity() {
     }
 
     private fun showViewer() {
-        home.visibility = View.GONE
+        home.animate().alpha(0f).setDuration(220).withEndAction { home.visibility = View.GONE }.start()
         bars(true)
     }
 
@@ -274,7 +317,9 @@ class MainActivity : Activity() {
         savePage()
         uri = null
         bars(true)
+        home.alpha = 0f
         home.visibility = View.VISIBLE
+        home.animate().alpha(1f).setDuration(220).start()
         fillRecent()
     }
 
@@ -285,9 +330,12 @@ class MainActivity : Activity() {
 
     private fun fillRecent() {
         recentList.removeAllViews()
-        for (entry in prefs.recent) {
+        for ((index, entry) in prefs.recent.withIndex()) {
             val item = row().apply {
-                background = shape(soft, 10)
+                background = ui.ripple(soft, 10)
+                alpha = 0f
+                translationY = dp(14).toFloat()
+                animate().alpha(1f).translationY(0f).setStartDelay(60L * index).setDuration(240).start()
                 setPadding(dp(14), dp(12), dp(14), dp(12))
                 addView(label(prefs.store.getString("name:$entry", "document.pdf")!!, 14f).apply { isSingleLine = true }, LinearLayout.LayoutParams(0, -2, 1f))
                 addView(label("p.${prefs.store.getInt("page:$entry", 0) + 1}/${prefs.store.getInt("count:$entry", 1)}", 12f, muted))
@@ -307,7 +355,6 @@ class MainActivity : Activity() {
             "Print" to { print() },
             "Share" to { share() },
             "Edit pages" to { edit("edit") },
-            "Turn pages" to { turnPages() },
             "Settings" to { settings() },
             "About and legal" to { showLegal() }
         )
@@ -342,6 +389,7 @@ class MainActivity : Activity() {
                         } else {
                             applyWindow()
                             view.refresh()
+                            if (option == Option.MODE || option == Option.SOUND) applyMode()
                         }
                     }
                 })
@@ -361,13 +409,17 @@ class MainActivity : Activity() {
             setLayout(-1, resources.displayMetrics.heightPixels * 7 / 10)
         }
         dialog.show()
+        dialog.window?.decorView?.apply {
+            translationY = dp(600).toFloat()
+            animate().translationY(0f).setDuration(280).setInterpolator(DecelerateInterpolator()).start()
+        }
     }
 
     private fun jump() {
         if (view.count == 0) return
         val input = EditText(this).apply { inputType = InputType.TYPE_CLASS_NUMBER }
         AlertDialog.Builder(this).setTitle("Page 1–${view.count}").setView(input)
-            .setPositiveButton("Go") { _, _ -> input.text.toString().toIntOrNull()?.let { view.go(it - 1) } }
+            .setPositiveButton("Go") { _, _ -> input.text.toString().toIntOrNull()?.let { goTo(it - 1) } }
             .show()
     }
 
@@ -409,12 +461,18 @@ class MainActivity : Activity() {
 
     @Suppress("DEPRECATION")
     private fun bars(visible: Boolean) {
-        val state = if (visible) View.VISIBLE else View.GONE
-        topBar.visibility = state
-        bottomBar.visibility = state
+        barsOn = visible
+        val fast = DecelerateInterpolator()
+        topBar.animate().translationY(if (visible) 0f else -topBar.height.toFloat()).alpha(if (visible) 1f else 0f).setDuration(200).setInterpolator(fast).start()
+        bottomBar.animate().translationY(if (visible) 0f else bottomBar.height.toFloat()).alpha(if (visible) 1f else 0f).setDuration(200).setInterpolator(fast).start()
         window.decorView.systemUiVisibility = if (!visible) {
             View.SYSTEM_UI_FLAG_FULLSCREEN or View.SYSTEM_UI_FLAG_HIDE_NAVIGATION or View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
         } else if (dark) 0 else View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR
+    }
+
+    override fun onDestroy() {
+        closeBook()
+        super.onDestroy()
     }
 
     override fun onKeyDown(code: Int, event: KeyEvent): Boolean {

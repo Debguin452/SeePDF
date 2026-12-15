@@ -20,6 +20,8 @@ import java.util.Collections
 import java.util.concurrent.Executors
 import kotlin.math.min
 
+const val ACTION_CREATE = "io.github.debguin452.seepdf.action.CREATE_PDF"
+
 private val filters = arrayOf("Original", "Grey", "B&W", "Clarity", "Bright")
 
 private data class Item(
@@ -28,6 +30,7 @@ private data class Item(
     val turn: Int = 0,
     val filter: Int = 0,
     val sign: Bitmap? = null,
+    val size: Float = 0.3f,
     val x: Float = 0f,
     val y: Float = 0f
 )
@@ -70,6 +73,7 @@ class EditorActivity : Activity() {
             addView(title, LinearLayout.LayoutParams(0, -2, 1f))
             addView(ui.icon(R.drawable.ic_image, "Add images") { pickImages() })
             addView(ui.icon(R.drawable.ic_camera, "Add from camera") { capture() })
+            addView(ui.icon(R.drawable.ic_stamp, "Watermark") { watermark() })
             addView(ui.pill("Save", R.drawable.ic_file, true) { chooseTarget() }, LinearLayout.LayoutParams(-2, -2).apply { marginStart = ui.dp(6) })
         }
         val list = ListView(this).apply {
@@ -89,6 +93,10 @@ class EditorActivity : Activity() {
             val renderer = PdfRenderer(ParcelFileDescriptor.open(File(path), ParcelFileDescriptor.MODE_READ_ONLY))
             pdf = renderer
             repeat(renderer.pageCount) { items.add(Item(null, it)) }
+        }
+        if (intent.action == ACTION_CREATE) {
+            @Suppress("DEPRECATION")
+            intent.getParcelableArrayListExtra<Uri>(Intent.EXTRA_STREAM)?.forEach { items.add(Item(it, 0)) }
         }
         refreshCount()
         if (intent.action == "images") pickImages()
@@ -167,28 +175,85 @@ class EditorActivity : Activity() {
     }
 
     private fun sign(position: Int) {
+        val item = items[position]
+        val signature = item.sign ?: return draw(position)
+        AlertDialog.Builder(this).setTitle("Signature")
+            .setItems(arrayOf("Move or resize", "Draw again", "Remove")) { _, i ->
+                when (i) {
+                    0 -> place(position, signature)
+                    1 -> draw(position)
+                    else -> update(position, item.copy(sign = null))
+                }
+            }
+            .show()
+    }
+
+    private fun draw(position: Int) {
         val pad = SignaturePad(this)
         AlertDialog.Builder(this).setTitle("Draw signature").setView(pad)
             .setPositiveButton("Next") { _, _ -> pad.export()?.let { place(position, it) } }
-            .setNeutralButton("Remove") { _, _ -> update(position, items[position].copy(sign = null)) }
+            .setNegativeButton("Cancel", null)
             .show()
     }
 
     private fun place(position: Int, signature: Bitmap) {
+        var current = items[position].let { if (it.sign == null) it.copy(sign = signature, x = 0.7f, y = 0.85f) else it.copy(sign = signature) }
         val preview = ImageView(this).apply { adjustViewBounds = true }
-        val dialog = AlertDialog.Builder(this).setTitle("Tap where to place it").setView(preview).show()
-        val item = items[position].copy(sign = null)
-        worker.execute {
-            val bitmap = render(item, 900)
-            runOnUiThread { preview.setImageBitmap(bitmap) }
+        fun refresh() {
+            val snapshot = current
+            worker.execute {
+                val bitmap = render(snapshot, 900)
+                runOnUiThread { preview.setImageBitmap(bitmap) }
+            }
         }
         preview.setOnTouchListener { v, e ->
-            if (e.action == MotionEvent.ACTION_UP) {
-                update(position, item.copy(sign = signature, x = e.x / v.width, y = e.y / v.height))
-                dialog.dismiss()
+            if (e.actionMasked == MotionEvent.ACTION_UP) {
+                current = current.copy(x = (e.x / v.width).coerceIn(0f, 1f), y = (e.y / v.height).coerceIn(0f, 1f))
+                refresh()
             }
             true
         }
+        val size = SeekBar(this).apply {
+            max = 50
+            progress = ((current.size - 0.1f) * 100).toInt()
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(bar: SeekBar, value: Int, user: Boolean) {
+                    current = current.copy(size = 0.1f + value / 100f)
+                }
+
+                override fun onStartTrackingTouch(bar: SeekBar) {}
+                override fun onStopTrackingTouch(bar: SeekBar) = refresh()
+            })
+        }
+        val body = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            addView(preview)
+            addView(size)
+        }
+        AlertDialog.Builder(this).setTitle("Tap to place, slide to resize").setView(body)
+            .setPositiveButton("Done") { _, _ -> update(position, current) }
+            .setNegativeButton("Cancel", null)
+            .show()
+        refresh()
+    }
+
+    private var mark = ""
+    private var footer = false
+
+    private fun watermark() {
+        val input = EditText(this).apply { setText(mark); hint = "Watermark text" }
+        AlertDialog.Builder(this).setTitle("Watermark").setView(input)
+            .setPositiveButton("Diagonal") { _, _ -> setMark(input.text.toString(), false) }
+            .setNegativeButton("Footer") { _, _ -> setMark(input.text.toString(), true) }
+            .setNeutralButton("Remove") { _, _ -> setMark("", false) }
+            .show()
+    }
+
+    private fun setMark(text: String, atFooter: Boolean) {
+        mark = text.trim()
+        footer = atFooter
+        thumbs.evictAll()
+        adapter.notifyDataSetChanged()
     }
 
     private fun source(item: Item, width: Int): Bitmap {
@@ -224,11 +289,25 @@ class EditorActivity : Activity() {
         }
         canvas.drawBitmap(turned, 0f, 0f, Paint().apply { colorFilter = matrix?.let(::ColorMatrixColorFilter) })
         item.sign?.let {
-            val w = result.width * 0.3f
+            val w = result.width * item.size
             val h = w * it.height / it.width
             val left = item.x * result.width - w / 2
             val top = item.y * result.height - h / 2
             canvas.drawBitmap(it, null, RectF(left, top, left + w, top + h), Paint(Paint.FILTER_BITMAP_FLAG))
+        }
+        if (mark.isNotEmpty()) {
+            val stamp = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = Color.argb(0x55, 90, 90, 90)
+                textAlign = Paint.Align.CENTER
+                textSize = result.width * (if (footer) 0.035f else 0.09f)
+            }
+            canvas.save()
+            if (footer) canvas.drawText(mark, result.width / 2f, result.height * 0.98f, stamp)
+            else {
+                canvas.rotate(-30f, result.width / 2f, result.height / 2f)
+                canvas.drawText(mark, result.width / 2f, result.height / 2f, stamp)
+            }
+            canvas.restore()
         }
         return result
     }
