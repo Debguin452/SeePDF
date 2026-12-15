@@ -4,6 +4,8 @@ import android.content.Context
 
 enum class Option(val title: String, vararg val labels: String, val initial: Int = 0) {
     THEME("Theme", "Light", "Dark", "System", initial = 2),
+    MODE("Page turning", "Scroll", "Slide", "Book"),
+    SOUND("Page sound", "On", "Off"),
     FIT("Zoom", "Fit width", "Fit page", "Actual"),
     AWAKE("Keep screen awake", "Off", "On"),
     PAGES("Page colours", "Original", "Night", "Sepia"),

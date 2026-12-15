@@ -78,3 +78,11 @@ The render engine (`renderer.js`) and navigation (`navigation.js`) have zero
 DOM or PDF.js dependencies by design — `app.js` is the only file that wires
 them to the browser. That's what keeps them unit-testable and what makes
 future rendering changes low-risk.
+
+## Android
+
+The native app is in `android/`. Push a tag such as `v1.1` to publish a signed APK under Releases. This needs the `KEYSTORE_BASE64` and `KEYSTORE_PASSWORD` repository secrets.
+
+## Legal
+
+MIT License, Copyright (c) 2026 Deb Guin. See `LICENSE` and `THIRD_PARTY_NOTICES.txt`.

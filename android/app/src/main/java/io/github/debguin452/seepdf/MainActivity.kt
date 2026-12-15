@@ -5,6 +5,10 @@ import android.app.AlertDialog
 import android.app.Dialog
 import android.content.res.Configuration
 import android.graphics.Typeface
+import android.graphics.pdf.PdfRenderer
+import com.tom_roush.pdfbox.android.PDFBoxResourceLoader
+import com.tom_roush.pdfbox.pdmodel.PDDocument
+import com.tom_roush.pdfbox.pdmodel.encryption.InvalidPasswordException
 import android.graphics.drawable.GradientDrawable
 import android.text.TextUtils
 import android.content.Intent
@@ -43,11 +47,13 @@ class MainActivity : Activity() {
         dark = choice == 1 || (choice == 2 && night)
         setTheme(if (dark) android.R.style.Theme_DeviceDefault_NoActionBar else android.R.style.Theme_DeviceDefault_Light_NoActionBar)
         super.onCreate(state)
+        PDFBoxResourceLoader.init(applicationContext)
         window.statusBarColor = paper
         view = PdfView(this, prefs)
         view.canvasColor = soft
         view.onPage = { page, count -> indicator.text = if (prefs[Option.NUMBER] == 0) "${page + 1} / $count" else "" }
         view.onTap = { if (prefs[Option.IMMERSIVE] == 0) bars(topBar.visibility != View.VISIBLE) }
+        if (state == null) cacheDir.listFiles()?.filter { it.name.startsWith("open") }?.forEach { it.delete() }
         build()
         bars(true)
         fillRecent()
@@ -90,17 +96,43 @@ class MainActivity : Activity() {
         }
     }.getOrNull() ?: target.lastPathSegment ?: "document.pdf"
 
-    private fun open(target: Uri, page: Int? = null) {
+    private var local: File? = null
+
+    private fun open(target: Uri, page: Int? = null, password: String? = null) {
         savePage()
         val first = page ?: if (prefs[Option.RESUME] == 0) prefs.store.getInt("page:$target", 0) else 0
         Thread {
+            var locked = false
+            var copy: File? = null
             val file = runCatching {
-                val copy = File.createTempFile("open", ".pdf", cacheDir)
-                contentResolver.openInputStream(target)!!.use { input -> copy.outputStream().use { input.copyTo(it) } }
-                ParcelFileDescriptor.open(copy, ParcelFileDescriptor.MODE_READ_ONLY).also { copy.delete() }
-            }.getOrNull()
+                var temp = File.createTempFile("open", ".pdf", cacheDir)
+                copy = temp
+                contentResolver.openInputStream(target)!!.use { input -> temp.outputStream().use { input.copyTo(it) } }
+                if (password != null) {
+                    val plain = File.createTempFile("open", ".pdf", cacheDir)
+                    PDDocument.load(temp, password).use {
+                        it.isAllSecurityToBeRemoved = true
+                        it.save(plain)
+                    }
+                    temp.delete()
+                    temp = plain
+                    copy = plain
+                }
+                try {
+                    PdfRenderer(ParcelFileDescriptor.open(temp, ParcelFileDescriptor.MODE_READ_ONLY)).close()
+                } catch (e: SecurityException) {
+                    locked = true
+                    throw e
+                }
+                ParcelFileDescriptor.open(temp, ParcelFileDescriptor.MODE_READ_ONLY)
+            }.onFailure { locked = locked || it is InvalidPasswordException }.getOrNull()
             runOnUiThread {
-                if (file == null) return@runOnUiThread fail()
+                if (file == null) {
+                    copy?.delete()
+                    return@runOnUiThread if (locked) askPassword(target, page, password != null) else fail()
+                }
+                local?.delete()
+                local = copy
                 uri = target
                 val shown = nameOf(target)
                 title = shown
@@ -109,11 +141,34 @@ class MainActivity : Activity() {
                 showViewer()
                 prefs.recent = listOf(target.toString()) + (prefs.recent - target.toString())
                 view.open(file, first) { showHome(); fail() }
+                if (page == null && prefs[Option.MODE] != 0) {
+                    startActivityForResult(Intent(this, BookActivity::class.java).putExtra("path", local!!.path).putExtra("page", first), 3)
+                }
             }
         }.start()
     }
 
     private fun fail() = Toast.makeText(this, "Cannot open this PDF. It may be damaged, protected or moved.", Toast.LENGTH_LONG).show()
+
+    private fun askPassword(target: Uri, page: Int?, wrong: Boolean) {
+        val input = EditText(this).apply { inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD }
+        AlertDialog.Builder(this).setTitle(if (wrong) "Wrong password, try again" else "Password required").setView(input)
+            .setPositiveButton("Open") { _, _ -> open(target, page, input.text.toString()) }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    private fun edit(action: String) {
+        val intent = Intent(this, EditorActivity::class.java).setAction(action)
+        if (action == "edit") intent.putExtra("path", local?.path)
+        startActivityForResult(intent, 2)
+    }
+
+    private fun turnPages() {
+        val path = local?.path ?: return
+        if (view.count == 0) return
+        startActivityForResult(Intent(this, BookActivity::class.java).putExtra("path", path).putExtra("page", view.page), 3)
+    }
 
     private fun pick() {
         val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).setType("application/pdf").addCategory(Intent.CATEGORY_OPENABLE)
@@ -121,6 +176,10 @@ class MainActivity : Activity() {
     }
 
     override fun onActivityResult(request: Int, result: Int, data: Intent?) {
+        if (request == 3) {
+            data?.let { view.go(it.getIntExtra("page", view.page)) }
+            return
+        }
         val target = data?.data ?: return
         runCatching { contentResolver.takePersistableUriPermission(target, Intent.FLAG_GRANT_READ_URI_PERMISSION) }
         open(target)
@@ -166,6 +225,9 @@ class MainActivity : Activity() {
             addView(logo, dp(88), dp(88))
             addView(label("SeePDF", 18f).apply { typeface = Typeface.DEFAULT_BOLD; setPadding(0, dp(20), 0, dp(20)) }, -2, -2)
             addView(openButton, -2, -2)
+            addView(Button(context).apply { text = "Images to PDF"; setOnClickListener { edit("images") } }, -2, -2)
+            addView(Button(context).apply { text = "Scan with camera"; setOnClickListener { edit("camera") } }, -2, -2)
+            addView(label("Privacy · Terms · Licences", 12f, muted).apply { setPadding(0, dp(12), 0, 0); setOnClickListener { showLegal() } }, -2, -2)
             addView(ScrollView(context).apply { addView(recentList) }, LinearLayout.LayoutParams(-1, resources.displayMetrics.heightPixels / 3).apply { topMargin = dp(24) })
         }
         home = FrameLayout(this).apply {
@@ -241,7 +303,10 @@ class MainActivity : Activity() {
             "Full screen" to { bars(false) },
             "Print" to { print() },
             "Share" to { share() },
-            "Settings" to { settings() }
+            "Edit pages" to { edit("edit") },
+            "Turn pages" to { turnPages() },
+            "Settings" to { settings() },
+            "About and legal" to { showLegal() }
         )
         actions.forEachIndexed { i, (title, _) -> menu.menu.add(0, i, i, title) }
         menu.setOnMenuItemClickListener { actions[it.itemId].second(); true }

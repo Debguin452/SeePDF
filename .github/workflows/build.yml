@@ -6,6 +6,7 @@ on:
     paths:
       - "android/**"
       - "icons/**"
+      - "LICENSE"
       - ".github/workflows/build.yml"
   workflow_dispatch:
 permissions:

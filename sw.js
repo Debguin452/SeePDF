@@ -1,9 +1,11 @@
-const CACHE_VERSION = 'v4';
+const CACHE_VERSION = 'v5';
 const CACHE_NAME = `SeePDF${CACHE_VERSION}`;
 const SHARE_INBOX_CACHE = 'share-inbox';
 
 const PRECACHE_URLS = [
   '/',
+  '/privacy/',
+  '/terms/',
   '/manifest.webmanifest',
   '/css/style.css',
   '/js/app.js',
