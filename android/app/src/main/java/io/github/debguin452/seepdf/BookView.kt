@@ -29,7 +29,8 @@ class BookView(
     start: Int,
     private val curl: Boolean,
     private val sound: Boolean,
-    private val backdrop: Int
+    private val backdrop: Int,
+    filter: ColorFilter?
 ) : View(context) {
     var onPage: (Int, Int) -> Unit = { _, _ -> }
     var onTap: () -> Unit = {}
@@ -46,6 +47,7 @@ class BookView(
     private val loading = mutableSetOf<Int>()
     private var sharp: Triple<Int, Float, Bitmap>? = null
     private val paint = Paint(Paint.FILTER_BITMAP_FLAG or Paint.ANTI_ALIAS_FLAG)
+    private val pagePaint = Paint(Paint.FILTER_BITMAP_FLAG or Paint.ANTI_ALIAS_FLAG).apply { colorFilter = filter }
     private val rustle = if (sound) createSound() else null
     private var turn = 0
     private var t = 0f
@@ -93,13 +95,37 @@ class BookView(
         invalidate()
     }
 
-    fun zoomBy(factor: Float) {
-        zoom = (zoom * factor).coerceIn(1f, 4f)
-        if (zoom == 1f) {
+    fun zoomBy(factor: Float) = animateZoom(zoom * factor, width / 2f, height / 2f)
+
+    fun flip(direction: Int) {
+        if (animating || zoom != 1f || !can(direction)) return go(page + direction)
+        turn = direction
+        cornerTop = false
+        yOffset = -height * 0.1f
+        t = if (direction > 0) 0f else 1f
+        settle(true)
+    }
+
+    private fun zoomAt(target: Float, fx: Float, fy: Float) {
+        val old = zoom
+        val next = target.coerceIn(1f, 4f)
+        panX = fx - width / 2f - (fx - panX - width / 2f) / old * next
+        panY = fy - height / 2f - (fy - panY - height / 2f) / old * next
+        zoom = next
+        if (next == 1f) {
             panX = 0f
             panY = 0f
         }
         changed()
+    }
+
+    private fun animateZoom(target: Float, fx: Float, fy: Float) {
+        ValueAnimator.ofFloat(zoom, target.coerceIn(1f, 4f)).apply {
+            duration = 220
+            interpolator = DecelerateInterpolator()
+            addUpdateListener { zoomAt(it.animatedValue as Float, fx, fy) }
+            start()
+        }
     }
 
     private fun changed() {
@@ -208,23 +234,21 @@ class BookView(
         val bitmap = bitmaps[i] ?: return
         val r = rect(i)
         r.offset(dx, 0f)
-        if (dx == 0f) {
+        if (dx == 0f && curl && i > 0) {
             val unit = 1.5f * density
             for (k in min(5, (count - 1 - i + 5) / 6) downTo 1) {
                 paint.color = if (k % 2 == 0) 0xFFD6D6D6.toInt() else 0xFFF0F0F0.toInt()
                 canvas.drawRect(r.left + k * unit, r.top + k * unit / 2, r.right + k * unit, r.bottom + k * unit / 2, paint)
             }
-            for (k in min(5, (i + 5) / 6) downTo 1) {
-                paint.color = if (k % 2 == 0) 0xFFD6D6D6.toInt() else 0xFFF0F0F0.toInt()
-                canvas.drawRect(r.left - k * unit, r.top + k * unit / 2, r.right - k * unit, r.bottom + k * unit / 2, paint)
-            }
+        }
+        for (k in 3 downTo 1) {
+            paint.color = Color.argb(16, 0, 0, 0)
+            canvas.drawRect(r.left - k * 2 * density, r.top - k * density, r.right + k * 2 * density, r.bottom + k * 3 * density, paint)
         }
         paint.color = Color.WHITE
-        paint.setShadowLayer(14 * density, 0f, 4 * density, 0x66000000)
         canvas.drawRect(r, paint)
-        paint.clearShadowLayer()
         val s = sharp
-        canvas.drawBitmap(if (s != null && s.first == i && s.second == zoom) s.third else bitmap, null, r, paint)
+        canvas.drawBitmap(if (s != null && s.first == i && zoom > 1.05f) s.third else bitmap, null, r, pagePaint)
     }
 
     override fun onDraw(canvas: Canvas) {
@@ -277,7 +301,8 @@ class BookView(
 
     private fun shade(canvas: Canvas, mx: Float, my: Float, nx: Float, ny: Float, length: Float, peak: Int) {
         paint.color = Color.BLACK
-        paint.shader = LinearGradient(mx, my, mx + nx * length, my + ny * length, peak, 0, Shader.TileMode.CLAMP)
+        val mid = ((peak ushr 24) / 3) shl 24
+        paint.shader = LinearGradient(mx, my, mx + nx * length, my + ny * length, intArrayOf(peak, mid, 0), floatArrayOf(0f, 0.35f, 1f), Shader.TileMode.CLAMP)
         canvas.drawPaint(paint)
         paint.shader = null
     }
@@ -290,7 +315,7 @@ class BookView(
         val d = hypot(px - cx, py - cy)
         flat(canvas, under, 0f)
         if (d < 1f) {
-            canvas.drawBitmap(front, null, box, paint)
+            canvas.drawBitmap(front, null, box, pagePaint)
             return
         }
         val nx = (px - cx) / d
@@ -307,7 +332,7 @@ class BookView(
         canvas.restore()
         canvas.save()
         canvas.clipPath(keep)
-        canvas.drawBitmap(front, null, box, paint)
+        canvas.drawBitmap(front, null, box, pagePaint)
         shade(canvas, mx, my, nx, ny, shadow, 0x77000000)
         canvas.restore()
         val dot = mx * nx + my * ny
@@ -317,7 +342,7 @@ class BookView(
         canvas.save()
         canvas.concat(reflect)
         canvas.clipPath(flap)
-        canvas.drawBitmap(front, null, box, paint)
+        canvas.drawBitmap(front, null, box, pagePaint)
         paint.color = 0xE8F4F0E6.toInt()
         canvas.drawPath(flap, paint)
         shade(canvas, mx, my, -nx, -ny, max(d, 40 * density), 0x66000000)
@@ -332,18 +357,14 @@ class BookView(
 
     private val pinch = ScaleGestureDetector(context, object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
         override fun onScale(detector: ScaleGestureDetector): Boolean {
-            zoom = (zoom * detector.scaleFactor).coerceIn(1f, 4f)
-            changed()
+            zoomAt(zoom * detector.scaleFactor, detector.focusX, detector.focusY)
             return true
         }
     })
 
     private val taps = GestureDetector(context, object : GestureDetector.SimpleOnGestureListener() {
         override fun onDoubleTap(e: MotionEvent): Boolean {
-            zoom = if (zoom > 1.05f) 1f else 2.5f
-            panX = 0f
-            panY = 0f
-            changed()
+            animateZoom(if (zoom > 1.05f) 1f else 2.5f, e.x, e.y)
             return true
         }
 
@@ -389,7 +410,8 @@ class BookView(
                 } else {
                     if (turn == 0 && abs(dx) > 16 * density && can(if (dx < 0) 1 else -1)) turn = if (dx < 0) 1 else -1
                     if (turn != 0) {
-                        t = (if (turn > 0) -dx * 0.8f / width else 1 - dx * 0.8f / width).coerceIn(0f, 1f)
+                        val gain = if (curl) 0.8f else 1f
+                        t = (if (turn > 0) -dx * gain / width else 1 - dx * gain / width).coerceIn(0f, 1f)
                         yOffset = ((event.y - downY) * 0.9f).coerceIn(-height * 0.4f, height * 0.4f)
                     }
                     invalidate()

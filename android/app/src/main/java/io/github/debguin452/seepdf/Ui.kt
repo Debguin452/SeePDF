@@ -62,6 +62,12 @@ class Ui(private val activity: Activity, prefs: Prefs) {
         setOnClickListener { action() }
     }
 
+    fun pageFilter(mode: Int): android.graphics.ColorFilter? = when (mode) {
+        1 -> android.graphics.ColorMatrixColorFilter(floatArrayOf(-1f, 0f, 0f, 0f, 255f, 0f, -1f, 0f, 0f, 255f, 0f, 0f, -1f, 0f, 255f, 0f, 0f, 0f, 1f, 0f))
+        2 -> android.graphics.ColorMatrixColorFilter(android.graphics.ColorMatrix().apply { setScale(1f, 0.93f, 0.8f, 1f) })
+        else -> null
+    }
+
     @Suppress("DEPRECATION")
     fun system() {
         activity.window.statusBarColor = paper

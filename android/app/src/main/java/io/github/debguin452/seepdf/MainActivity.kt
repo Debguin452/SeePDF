@@ -120,6 +120,10 @@ class MainActivity : Activity() {
         if (book != null) book?.go(page) else view.go(page)
     }
 
+    private fun step(direction: Int) {
+        if (book != null) book?.flip(direction) else view.go(shown + direction)
+    }
+
     private fun zoomBy(factor: Float) {
         if (book != null) book?.zoomBy(factor) else view.zoomBy(factor)
     }
@@ -141,7 +145,7 @@ class MainActivity : Activity() {
             if (view.count > 0) view.go(shown)
             return
         }
-        val created = runCatching { BookView(this, path, shown, mode == 2, prefs[Option.SOUND] == 0, soft) }.getOrNull() ?: return
+        val created = runCatching { BookView(this, path, shown, mode == 2, prefs[Option.SOUND] == 0, intArrayOf(soft, android.graphics.Color.BLACK, android.graphics.Color.WHITE)[prefs[Option.BACKGROUND]], ui.pageFilter(prefs[Option.PAGES])) }.getOrNull() ?: return
         created.onPage = ::pageChanged
         created.onTap = ::tapped
         (viewer as FrameLayout).addView(created, 1)
@@ -292,9 +296,9 @@ class MainActivity : Activity() {
             setBackgroundColor(paper)
             gravity = Gravity.CENTER
             setPadding(0, dp(6), 0, dp(6))
-            addView(icon(R.drawable.ic_prev, "Previous page") { goTo(shown - 1) })
+            addView(icon(R.drawable.ic_prev, "Previous page") { step(-1) })
             addView(indicator)
-            addView(icon(R.drawable.ic_next, "Next page") { goTo(shown + 1) })
+            addView(icon(R.drawable.ic_next, "Next page") { step(1) })
             addView(icon(R.drawable.ic_zoom_out, "Zoom out") { zoomBy(0.8f) })
             addView(icon(R.drawable.ic_zoom_in, "Zoom in") { zoomBy(1.25f) })
         }

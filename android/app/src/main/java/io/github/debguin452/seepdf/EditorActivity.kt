@@ -18,6 +18,7 @@ import android.util.LruCache
 import java.io.File
 import java.util.Collections
 import java.util.concurrent.Executors
+import kotlin.math.max
 import kotlin.math.min
 
 const val ACTION_CREATE = "io.github.debguin452.seepdf.action.CREATE_PDF"
@@ -31,6 +32,7 @@ private data class Item(
     val filter: Int = 0,
     val sign: Bitmap? = null,
     val size: Float = 0.3f,
+    val crop: Boolean = false,
     val x: Float = 0f,
     val y: Float = 0f
 )
@@ -126,6 +128,7 @@ class EditorActivity : Activity() {
             addView(ui.label("${position + 1}", 13f, ui.muted, true), LinearLayout.LayoutParams(0, -2, 1f).apply { marginStart = ui.dp(12) })
             addView(ui.icon(R.drawable.ic_up, "Move up") { swap(position, position - 1) })
             addView(ui.icon(R.drawable.ic_down, "Move down") { swap(position, position + 1) })
+            addView(ui.icon(R.drawable.ic_crop, "Auto-crop") { update(position, item.copy(crop = !item.crop)) })
             addView(ui.icon(R.drawable.ic_rotate, "Rotate") { update(position, item.copy(turn = (item.turn + 90) % 360)) })
             addView(ui.icon(R.drawable.ic_sliders, "Filter") { filter(position) })
             addView(ui.icon(R.drawable.ic_pen, "Sign") { sign(position) })
@@ -274,7 +277,7 @@ class EditorActivity : Activity() {
     }
 
     private fun render(item: Item, width: Int): Bitmap {
-        val raw = source(item, width)
+        val raw = source(item, width).let { if (item.crop) autoCrop(it) else it }
         val turned = Bitmap.createBitmap(raw, 0, 0, raw.width, raw.height, Matrix().apply { postRotate(item.turn.toFloat()) }, true)
         val result = Bitmap.createBitmap(turned.width, turned.height, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(result)
@@ -312,6 +315,54 @@ class EditorActivity : Activity() {
         return result
     }
 
+    private fun autoCrop(bitmap: Bitmap): Bitmap {
+        val scale = min(1f, 300f / max(bitmap.width, bitmap.height))
+        val small = Bitmap.createScaledBitmap(bitmap, max(1, (bitmap.width * scale).toInt()), max(1, (bitmap.height * scale).toInt()), true)
+        val w = small.width
+        val h = small.height
+        val pixels = IntArray(w * h)
+        small.getPixels(pixels, 0, w, 0, 0, w, h)
+        val grey = IntArray(w * h) { (Color.red(pixels[it]) * 3 + Color.green(pixels[it]) * 6 + Color.blue(pixels[it])) / 10 }
+        val histogram = IntArray(256)
+        grey.forEach { histogram[it]++ }
+        var best = 0.0
+        var level = 128
+        var below = 0L
+        var sum = 0L
+        histogram.forEachIndexed { v, c -> sum += v.toLong() * c }
+        var sumBelow = 0L
+        for (v in 0..255) {
+            below += histogram[v]
+            if (below == 0L || below == grey.size.toLong()) continue
+            sumBelow += v.toLong() * histogram[v]
+            val a = sumBelow.toDouble() / below
+            val b = (sum - sumBelow).toDouble() / (grey.size - below)
+            val spread = below.toDouble() * (grey.size - below) * (a - b) * (a - b)
+            if (spread > best) {
+                best = spread
+                level = v
+            }
+        }
+        val rows = IntArray(h)
+        val columns = IntArray(w)
+        for (y in 0 until h) for (x in 0 until w) if (grey[y * w + x] > level) {
+            rows[y]++
+            columns[x]++
+        }
+        val top = rows.indexOfFirst { it > w * 0.3f }
+        val bottom = rows.indexOfLast { it > w * 0.3f }
+        val left = columns.indexOfFirst { it > h * 0.3f }
+        val right = columns.indexOfLast { it > h * 0.3f }
+        if (top < 0 || left < 0 || bottom <= top || right <= left) return bitmap
+        val pad = 0.012f * max(w, h)
+        val box = RectF(max(0f, left - pad), max(0f, top - pad), min(w.toFloat(), right + 1 + pad), min(h.toFloat(), bottom + 1 + pad))
+        val area = box.width() * box.height() / (w * h)
+        if (area < 0.3f || area > 0.97f) return bitmap
+        val x = (box.left / w * bitmap.width).toInt()
+        val y = (box.top / h * bitmap.height).toInt()
+        return Bitmap.createBitmap(bitmap, x, y, (box.width() / w * bitmap.width).toInt().coerceAtMost(bitmap.width - x), (box.height() / h * bitmap.height).toInt().coerceAtMost(bitmap.height - y))
+    }
+
     private fun contrast(c: Float, lift: Float): ColorMatrix {
         val t = 128f * (1 - c) + lift
         return ColorMatrix(floatArrayOf(c, 0f, 0f, 0f, t, 0f, c, 0f, 0f, t, 0f, 0f, c, 0f, t, 0f, 0f, 0f, 1f, 0f))
@@ -343,7 +394,7 @@ class EditorActivity : Activity() {
     override fun onActivityResult(request: Int, result: Int, data: Intent?) {
         if (request == 2) {
             val shot = photo ?: return
-            if (result == RESULT_OK) items.add(Item(shot, 0)) else contentResolver.delete(shot, null, null)
+            if (result == RESULT_OK) items.add(Item(shot, 0, crop = true)) else contentResolver.delete(shot, null, null)
         } else if (result != RESULT_OK || data == null) {
             return
         } else if (request == 1) {

@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.2.1
+
+- Book mode follows the theme, background and page colours of the other modes
+- Page edge stack only on the right, never on the cover, and none in slide mode
+- Smoother slide and zoom: finger-anchored zoom, animated zoom, cheaper shadows
+- Prev and next buttons animate the page turn
+- Camera scans auto-crop to the document; crop toggle per page
+
 ## 1.2
 
 - Book mode: the fold follows your finger from either corner, with a lifted flap, paper back and cast shadows
