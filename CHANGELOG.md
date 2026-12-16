@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.2
+
+- Book mode: the fold follows your finger from either corner, with a lifted flap, paper back and cast shadows
+- Flick speed and spring-back settle the turn
+- Fixed a build failure caused by a stale BookActivity.kt
+
 ## 1.1
 
 - Native Android app with customisable settings

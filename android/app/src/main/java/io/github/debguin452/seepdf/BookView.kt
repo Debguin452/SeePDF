@@ -14,6 +14,9 @@ import android.view.GestureDetector
 import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
 import android.view.ScaleGestureDetector
+import android.view.VelocityTracker
+import android.view.animation.DecelerateInterpolator
+import android.view.animation.OvershootInterpolator
 import android.view.View
 import java.io.File
 import java.util.concurrent.Executors
@@ -43,16 +46,17 @@ class BookView(
     private val loading = mutableSetOf<Int>()
     private var sharp: Triple<Int, Float, Bitmap>? = null
     private val paint = Paint(Paint.FILTER_BITMAP_FLAG or Paint.ANTI_ALIAS_FLAG)
-    private val columns = 48
-    private val rows = 24
-    private val mesh = FloatArray((columns + 1) * (rows + 1) * 2)
     private val rustle = if (sound) createSound() else null
     private var turn = 0
     private var t = 0f
     private var downX = 0f
     private var downTime = 0L
-    private var touchY = 0.5f
+    private var downY = 0f
+    private var cornerTop = false
+    private var yOffset = 0f
     private var animating = false
+    private var peeked = false
+    private val tracker = VelocityTracker.obtain()
     private var zoom = 1f
     private var panX = 0f
     private var panY = 0f
@@ -75,6 +79,7 @@ class BookView(
     fun close() {
         removeCallbacks(settle)
         rustle?.release()
+        tracker.recycle()
         worker.execute { pdf.close() }
         worker.shutdown()
     }
@@ -136,6 +141,7 @@ class BookView(
             post {
                 loading.remove(i)
                 if (bitmap != null && rect(i).width().toInt() == w) bitmaps[i] = bitmap
+                if (!peeked && bitmaps.containsKey(page) && bitmaps.containsKey(page + 1)) postDelayed({ peek() }, 500)
                 invalidate()
             }
         }
@@ -173,10 +179,46 @@ class BookView(
         sharp = null
     }
 
+    private fun peek() {
+        if (peeked || !curl || animating || turn != 0 || zoom != 1f || page + 1 >= count || !bitmaps.containsKey(page + 1)) return
+        peeked = true
+        turn = 1
+        cornerTop = false
+        yOffset = -height * 0.05f
+        animating = true
+        ValueAnimator.ofFloat(0f, 0.09f, 0f).apply {
+            duration = 900
+            addUpdateListener {
+                t = it.animatedValue as Float
+                invalidate()
+            }
+            addListener(object : AnimatorListenerAdapter() {
+                override fun onAnimationEnd(animation: Animator) {
+                    turn = 0
+                    t = 0f
+                    animating = false
+                    invalidate()
+                }
+            })
+            start()
+        }
+    }
+
     private fun flat(canvas: Canvas, i: Int, dx: Float) {
         val bitmap = bitmaps[i] ?: return
         val r = rect(i)
         r.offset(dx, 0f)
+        if (dx == 0f) {
+            val unit = 1.5f * density
+            for (k in min(5, (count - 1 - i + 5) / 6) downTo 1) {
+                paint.color = if (k % 2 == 0) 0xFFD6D6D6.toInt() else 0xFFF0F0F0.toInt()
+                canvas.drawRect(r.left + k * unit, r.top + k * unit / 2, r.right + k * unit, r.bottom + k * unit / 2, paint)
+            }
+            for (k in min(5, (i + 5) / 6) downTo 1) {
+                paint.color = if (k % 2 == 0) 0xFFD6D6D6.toInt() else 0xFFF0F0F0.toInt()
+                canvas.drawRect(r.left - k * unit, r.top + k * unit / 2, r.right - k * unit, r.bottom + k * unit / 2, paint)
+            }
+        }
         paint.color = Color.WHITE
         paint.setShadowLayer(14 * density, 0f, 4 * density, 0x66000000)
         canvas.drawRect(r, paint)
@@ -207,65 +249,83 @@ class BookView(
         }
     }
 
-    private fun drawCurl(canvas: Canvas, front: Bitmap, box: RectF, under: Int) {
-        val w = box.width()
-        val h = box.height()
-        val r = w * 0.11f
-        val half = (PI * r).toFloat()
-        val base = w - t * (w + r)
-        val slant = sin(PI * t).toFloat() * (touchY - 0.5f) * w * 0.35f
-        fun fold(row: Int) = base - slant * (row.toFloat() / rows - 0.5f)
-        fun bend(x: Float, f: Float): Float {
-            val d = x - f
-            return when {
-                d <= 0 -> x
-                d < half -> f + r * sin(d / r)
-                else -> f - (d - half)
+    private fun clip(points: FloatArray, nx: Float, ny: Float, mx: Float, my: Float, keep: Float): Path {
+        val out = ArrayList<Float>()
+        val n = points.size / 2
+        for (i in 0 until n) {
+            val ax = points[i * 2]
+            val ay = points[i * 2 + 1]
+            val bx = points[(i + 1) % n * 2]
+            val by = points[(i + 1) % n * 2 + 1]
+            val sa = ((ax - mx) * nx + (ay - my) * ny) * keep
+            val sb = ((bx - mx) * nx + (by - my) * ny) * keep
+            if (sa >= 0) {
+                out.add(ax)
+                out.add(ay)
+            }
+            if (sa * sb < 0) {
+                val u = sa / (sa - sb)
+                out.add(ax + (bx - ax) * u)
+                out.add(ay + (by - ay) * u)
             }
         }
-        val below = rect(under)
-        canvas.save()
-        canvas.clipRect(below)
-        flat(canvas, under, 0f)
-        canvas.restore()
-        canvas.save()
-        canvas.clipRect(below)
-        canvas.translate(box.left, box.top)
-        shade(canvas, base, base + r * 3, 0x66000000, h)
-        canvas.restore()
-        canvas.translate(box.left, box.top)
-        var k = 0
-        for (row in 0..rows) for (column in 0..columns) {
-            mesh[k++] = bend(w * column / columns, fold(row))
-            mesh[k++] = h * row / rows
+        return Path().apply {
+            for (i in 0 until out.size / 2) if (i == 0) moveTo(out[0], out[1]) else lineTo(out[i * 2], out[i * 2 + 1])
+            close()
         }
-        canvas.drawBitmapMesh(front, columns, rows, mesh, 0, null, 0, paint)
-        val back = Path()
-        val left = FloatArray(rows + 1)
-        for (row in 0..rows) {
-            val f = fold(row)
-            val y = h * row / rows
-            val reach = max(0f, w - f)
-            val edge = if (reach > half / 2) f + r else min(w, f + r * sin(reach / r))
-            left[row] = if (reach > half / 2) bend(w, f) else edge
-            if (row == 0) back.moveTo(edge, y) else back.lineTo(edge, y)
-        }
-        for (row in rows downTo 0) back.lineTo(left[row], h * row / rows)
-        back.close()
-        paint.color = 0xE6F4F0E6.toInt()
-        canvas.drawPath(back, paint)
-        canvas.save()
-        canvas.clipPath(back)
-        shade(canvas, base + r, base - r, 0x55000000, h)
-        canvas.restore()
-        canvas.translate(-box.left, -box.top)
     }
 
-    private fun shade(canvas: Canvas, from: Float, to: Float, start: Int, h: Float) {
+    private fun shade(canvas: Canvas, mx: Float, my: Float, nx: Float, ny: Float, length: Float, peak: Int) {
         paint.color = Color.BLACK
-        paint.shader = LinearGradient(from, 0f, to, 0f, start, 0, Shader.TileMode.CLAMP)
-        canvas.drawRect(min(from, to), 0f, max(from, to), h, paint)
+        paint.shader = LinearGradient(mx, my, mx + nx * length, my + ny * length, peak, 0, Shader.TileMode.CLAMP)
+        canvas.drawPaint(paint)
         paint.shader = null
+    }
+
+    private fun drawCurl(canvas: Canvas, front: Bitmap, box: RectF, under: Int) {
+        val cx = box.right
+        val cy = if (cornerTop) box.top else box.bottom
+        val px = cx - 2 * box.width() * t
+        val py = cy + yOffset * sin(PI * t).toFloat()
+        val d = hypot(px - cx, py - cy)
+        flat(canvas, under, 0f)
+        if (d < 1f) {
+            canvas.drawBitmap(front, null, box, paint)
+            return
+        }
+        val nx = (px - cx) / d
+        val ny = (py - cy) / d
+        val mx = (cx + px) / 2
+        val my = (cy + py) / 2
+        val corners = floatArrayOf(box.left, box.top, box.right, box.top, box.right, box.bottom, box.left, box.bottom)
+        val keep = clip(corners, nx, ny, mx, my, 1f)
+        val flap = clip(corners, nx, ny, mx, my, -1f)
+        val shadow = min(90 * density, d)
+        canvas.save()
+        canvas.clipPath(flap)
+        shade(canvas, mx, my, -nx, -ny, 60 * density, 0x66000000)
+        canvas.restore()
+        canvas.save()
+        canvas.clipPath(keep)
+        canvas.drawBitmap(front, null, box, paint)
+        shade(canvas, mx, my, nx, ny, shadow, 0x77000000)
+        canvas.restore()
+        val dot = mx * nx + my * ny
+        val reflect = Matrix().apply {
+            setValues(floatArrayOf(1 - 2 * nx * nx, -2 * nx * ny, 2 * dot * nx, -2 * nx * ny, 1 - 2 * ny * ny, 2 * dot * ny, 0f, 0f, 1f))
+        }
+        canvas.save()
+        canvas.concat(reflect)
+        canvas.clipPath(flap)
+        canvas.drawBitmap(front, null, box, paint)
+        paint.color = 0xE8F4F0E6.toInt()
+        canvas.drawPath(flap, paint)
+        shade(canvas, mx, my, -nx, -ny, max(d, 40 * density), 0x66000000)
+        paint.color = Color.BLACK
+        paint.shader = LinearGradient(mx, my, mx - nx * 14 * density, my - ny * 14 * density, 0x55FFFFFF, 0, Shader.TileMode.CLAMP)
+        canvas.drawPaint(paint)
+        paint.shader = null
+        canvas.restore()
     }
 
     private fun can(direction: Int) = page + direction in 0 until count && bitmaps.containsKey(page + direction)
@@ -291,6 +351,8 @@ class BookView(
             val direction = if (e.x > width * 0.75f) 1 else if (e.x < width * 0.25f) -1 else 0
             if (zoom == 1f && direction != 0 && can(direction)) {
                 turn = direction
+                cornerTop = false
+                yOffset = -height * 0.1f
                 t = if (direction > 0) 0f else 1f
                 settle(true)
             } else if (direction == 0) onTap()
@@ -302,6 +364,8 @@ class BookView(
     private var lastY = 0f
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
+        if (event.actionMasked == MotionEvent.ACTION_DOWN) tracker.clear()
+        tracker.addMovement(event)
         pinch.onTouchEvent(event)
         taps.onTouchEvent(event)
         if (animating || pinch.isInProgress || event.pointerCount > 1) return true
@@ -312,7 +376,9 @@ class BookView(
                 lastX = event.x
                 lastY = event.y
                 downTime = event.eventTime
-                touchY = event.y / height
+                downY = event.y
+                cornerTop = event.y < height / 2f
+                yOffset = 0f
                 turn = 0
             }
             MotionEvent.ACTION_MOVE -> {
@@ -322,7 +388,10 @@ class BookView(
                     changed()
                 } else {
                     if (turn == 0 && abs(dx) > 16 * density && can(if (dx < 0) 1 else -1)) turn = if (dx < 0) 1 else -1
-                    if (turn != 0) t = (if (turn > 0) -dx / width else 1 - dx / width).coerceIn(0f, 1f)
+                    if (turn != 0) {
+                        t = (if (turn > 0) -dx * 0.8f / width else 1 - dx * 0.8f / width).coerceIn(0f, 1f)
+                        yOffset = ((event.y - downY) * 0.9f).coerceIn(-height * 0.4f, height * 0.4f)
+                    }
                     invalidate()
                 }
                 lastX = event.x
@@ -330,14 +399,16 @@ class BookView(
             }
             MotionEvent.ACTION_UP -> if (turn != 0) {
                 val progress = if (turn > 0) t else 1 - t
-                settle(progress > 0.3f || (event.eventTime - downTime < 250 && abs(dx) > 48 * density))
+                tracker.computeCurrentVelocity(1000)
+                val flick = (if (turn > 0) -tracker.xVelocity else tracker.xVelocity)
+                settle(flick > 900 * density || (progress > 0.4f && flick > -500 * density), abs(tracker.xVelocity))
             }
             MotionEvent.ACTION_CANCEL -> if (turn != 0) settle(false)
         }
         return true
     }
 
-    private fun settle(complete: Boolean) {
+    private fun settle(complete: Boolean, speed: Float = 0f) {
         val target = if ((turn > 0) == complete) 1f else 0f
         animating = true
         if (complete) rustle?.run {
@@ -346,7 +417,8 @@ class BookView(
             play()
         }
         ValueAnimator.ofFloat(t, target).apply {
-            duration = (150 + 350 * abs(target - t)).toLong()
+            duration = (abs(target - t) * width / max(speed, 1200f) * 1000).toLong().coerceIn(200L, 560L)
+            interpolator = if (complete) DecelerateInterpolator(1.3f) else OvershootInterpolator(0.9f)
             addUpdateListener {
                 t = it.animatedValue as Float
                 invalidate()

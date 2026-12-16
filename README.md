@@ -83,6 +83,10 @@ future rendering changes low-risk.
 
 The native app is in `android/`. Push a tag such as `v1.1` to publish a signed APK under Releases. This needs the `KEYSTORE_BASE64` and `KEYSTORE_PASSWORD` repository secrets.
 
+## Developers
+
+See `API.md` for the Android intents.
+
 ## Legal
 
 MIT License, Copyright (c) 2026 Deb Guin. See `LICENSE` and `THIRD_PARTY_NOTICES.txt`.
