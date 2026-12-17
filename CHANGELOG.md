@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.2.2
+
+- Book and slide modes rebuilt on one continuous page position: no flashes on cancelled turns, mid-flight catches, or fast taps
+- Slide mode tracks the finger 1:1 and settles with flick speed
+- Page sound volume and pitch follow flick speed
+
 ## 1.2.1
 
 - Book mode follows the theme, background and page colours of the other modes

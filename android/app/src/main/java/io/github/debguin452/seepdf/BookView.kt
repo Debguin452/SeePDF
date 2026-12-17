@@ -49,14 +49,18 @@ class BookView(
     private val paint = Paint(Paint.FILTER_BITMAP_FLAG or Paint.ANTI_ALIAS_FLAG)
     private val pagePaint = Paint(Paint.FILTER_BITMAP_FLAG or Paint.ANTI_ALIAS_FLAG).apply { colorFilter = filter }
     private val rustle = if (sound) createSound() else null
-    private var turn = 0
+    private var pos = 0f
     private var t = 0f
     private var downX = 0f
-    private var downTime = 0L
     private var downY = 0f
+    private var lastX = 0f
+    private var lastY = 0f
+    private var startPos = 0f
+    private var dragging = false
     private var cornerTop = false
     private var yOffset = 0f
-    private var animating = false
+    private var motion: ValueAnimator? = null
+    private val blank = Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888).apply { eraseColor(Color.WHITE) }
     private var peeked = false
     private val tracker = VelocityTracker.obtain()
     private var zoom = 1f
@@ -68,6 +72,7 @@ class BookView(
         setBackgroundColor(backdrop)
         count = pdf.pageCount
         page = start.coerceIn(0, max(0, count - 1))
+        pos = page.toFloat()
         worker.execute {
             val sizes = FloatArray(count) { pdf.openPage(it).use { p -> p.height.toFloat() / p.width } }
             post {
@@ -86,25 +91,100 @@ class BookView(
         worker.shutdown()
     }
 
-    fun go(index: Int) {
-        page = index.coerceIn(0, max(0, count - 1))
-        zoom = 1f
-        panX = 0f
-        panY = 0f
-        onPage(page, count)
+    private fun last() = max(0f, (count - 1).toFloat())
+
+    private fun settled() = motion == null && !dragging && abs(pos - pos.roundToInt()) < 0.002f
+
+    private fun setPos(value: Float) {
+        pos = value.coerceIn(0f, last())
+        val p = pos.roundToInt()
+        if (p != page) {
+            page = p
+            sharp = null
+            onPage(page, count)
+        }
         invalidate()
     }
 
-    fun zoomBy(factor: Float) = animateZoom(zoom * factor, width / 2f, height / 2f)
+    fun go(index: Int) {
+        motion?.cancel()
+        motion = null
+        zoom = 1f
+        panX = 0f
+        panY = 0f
+        sharp = null
+        setPos(index.toFloat())
+        page = pos.roundToInt()
+        onPage(page, count)
+    }
 
     fun flip(direction: Int) {
-        if (animating || zoom != 1f || !can(direction)) return go(page + direction)
-        turn = direction
+        if (zoom != 1f) {
+            zoom = 1f
+            panX = 0f
+            panY = 0f
+        }
         cornerTop = false
         yOffset = -height * 0.1f
-        t = if (direction > 0) 0f else 1f
-        settle(true)
+        glide(pos.roundToInt() + direction.toFloat(), 0f)
     }
+
+    private fun glide(target: Float, speed: Float) {
+        motion?.cancel()
+        val goal = target.coerceIn(0f, last())
+        val from = pos
+        if (abs(goal - from) < 0.002f) {
+            motion = null
+            return setPos(goal)
+        }
+        val moves = goal.roundToInt() != from.roundToInt()
+        if (moves) playTurn(speed)
+        motion = ValueAnimator.ofFloat(from, goal).apply {
+            duration = (abs(goal - from) * width / max(speed, 1500f) * 1000).toLong().coerceIn(200L, 560L)
+            interpolator = DecelerateInterpolator(1.4f)
+            addUpdateListener { setPos(it.animatedValue as Float) }
+            addListener(object : AnimatorListenerAdapter() {
+                private var cancelled = false
+                override fun onAnimationCancel(animation: Animator) {
+                    cancelled = true
+                }
+
+                override fun onAnimationEnd(animation: Animator) {
+                    if (cancelled) return
+                    motion = null
+                    setPos(goal)
+                    if (moves) performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                    changed()
+                }
+            })
+            start()
+        }
+    }
+
+    private fun peek() {
+        if (peeked || !curl || !settled() || zoom != 1f || page + 1 >= count) return
+        peeked = true
+        cornerTop = false
+        yOffset = -height * 0.05f
+        val base = page
+        motion = ValueAnimator.ofFloat(0f, 0.09f, 0f).apply {
+            duration = 900
+            addUpdateListener { setPos(base + it.animatedValue as Float) }
+            addListener(object : AnimatorListenerAdapter() {
+                private var cancelled = false
+                override fun onAnimationCancel(animation: Animator) {
+                    cancelled = true
+                }
+
+                override fun onAnimationEnd(animation: Animator) {
+                    if (!cancelled) motion = null
+                }
+            })
+            start()
+        }
+    }
+
+    fun zoomBy(factor: Float) = animateZoom(zoom * factor, width / 2f, height / 2f)
 
     private fun zoomAt(target: Float, fx: Float, fy: Float) {
         val old = zoom
@@ -120,6 +200,7 @@ class BookView(
     }
 
     private fun animateZoom(target: Float, fx: Float, fy: Float) {
+        if (!settled()) return
         ValueAnimator.ofFloat(zoom, target.coerceIn(1f, 4f)).apply {
             duration = 220
             interpolator = DecelerateInterpolator()
@@ -131,7 +212,7 @@ class BookView(
     private fun changed() {
         clampPan()
         removeCallbacks(settle)
-        postDelayed(settle, 160)
+        postDelayed(settle, 90)
         invalidate()
     }
 
@@ -184,11 +265,11 @@ class BookView(
     }
 
     private fun renderSharp() {
-        if (ratios.isEmpty() || zoom < 1.05f || turn != 0) return
+        if (ratios.isEmpty() || zoom < 1.05f || !settled()) return
         val i = page
         val z = zoom
         val r = rect(i)
-        val scale = min(z, 4096f / max(r.width(), r.height()))
+        val scale = min(z * 1.25f, 4096f / max(r.width(), r.height()))
         val w = (r.width() * scale).toInt()
         val h = (r.height() * scale).toInt()
         worker.execute {
@@ -205,33 +286,8 @@ class BookView(
         sharp = null
     }
 
-    private fun peek() {
-        if (peeked || !curl || animating || turn != 0 || zoom != 1f || page + 1 >= count || !bitmaps.containsKey(page + 1)) return
-        peeked = true
-        turn = 1
-        cornerTop = false
-        yOffset = -height * 0.05f
-        animating = true
-        ValueAnimator.ofFloat(0f, 0.09f, 0f).apply {
-            duration = 900
-            addUpdateListener {
-                t = it.animatedValue as Float
-                invalidate()
-            }
-            addListener(object : AnimatorListenerAdapter() {
-                override fun onAnimationEnd(animation: Animator) {
-                    turn = 0
-                    t = 0f
-                    animating = false
-                    invalidate()
-                }
-            })
-            start()
-        }
-    }
-
     private fun flat(canvas: Canvas, i: Int, dx: Float) {
-        val bitmap = bitmaps[i] ?: return
+        if (i !in 0 until count) return
         val r = rect(i)
         r.offset(dx, 0f)
         if (dx == 0f && curl && i > 0) {
@@ -248,28 +304,27 @@ class BookView(
         paint.color = Color.WHITE
         canvas.drawRect(r, paint)
         val s = sharp
-        canvas.drawBitmap(if (s != null && s.first == i && zoom > 1.05f) s.third else bitmap, null, r, pagePaint)
+        val source = if (s != null && s.first == i && dx == 0f && zoom > 1.05f) s.third else bitmaps[i]
+        if (source != null) canvas.drawBitmap(source, null, r, pagePaint)
     }
 
     override fun onDraw(canvas: Canvas) {
         if (ratios.isEmpty()) return
-        bitmaps.keys.retainAll { abs(it - page) <= 2 }
-        for (i in intArrayOf(page, page + 1, page - 1)) load(i)
-        if (turn == 0) {
+        for (i in page - 1..page + 2) load(i)
+        bitmaps.keys.retainAll { abs(it - page) <= 3 }
+        val k = floor(pos).toInt().coerceIn(0, count - 1)
+        t = pos - k
+        if (abs(pos - pos.roundToInt()) < 0.002f || k + 1 >= count) {
             canvas.save()
             canvas.translate(panX, panY)
             canvas.scale(zoom, zoom, width / 2f, height / 2f)
-            flat(canvas, page, 0f)
+            flat(canvas, pos.roundToInt(), 0f)
             canvas.restore()
-            return
-        }
-        val front = if (turn > 0) page else page - 1
-        val under = if (turn > 0) page + 1 else page
-        val frontBitmap = bitmaps[front] ?: return
-        if (bitmaps[under] == null) return
-        if (curl) drawCurl(canvas, frontBitmap, rect(front), under) else {
-            flat(canvas, front, -t * width)
-            flat(canvas, under, (1 - t) * width)
+        } else if (curl) {
+            drawCurl(canvas, bitmaps[k] ?: blank, rect(k), k + 1)
+        } else {
+            flat(canvas, k + 1, (1 - t) * width)
+            flat(canvas, k, -t * width)
         }
     }
 
@@ -353,14 +408,20 @@ class BookView(
         canvas.restore()
     }
 
-    private fun can(direction: Int) = page + direction in 0 until count && bitmaps.containsKey(page + direction)
-
     private val pinch = ScaleGestureDetector(context, object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
+        override fun onScaleBegin(detector: ScaleGestureDetector): Boolean {
+            motion?.cancel()
+            motion = null
+            dragging = false
+            setPos(pos.roundToInt().toFloat())
+            return true
+        }
+
         override fun onScale(detector: ScaleGestureDetector): Boolean {
             zoomAt(zoom * detector.scaleFactor, detector.focusX, detector.focusY)
             return true
         }
-    })
+    }).apply { isQuickScaleEnabled = false }
 
     private val taps = GestureDetector(context, object : GestureDetector.SimpleOnGestureListener() {
         override fun onDoubleTap(e: MotionEvent): Boolean {
@@ -370,37 +431,33 @@ class BookView(
 
         override fun onSingleTapConfirmed(e: MotionEvent): Boolean {
             val direction = if (e.x > width * 0.75f) 1 else if (e.x < width * 0.25f) -1 else 0
-            if (zoom == 1f && direction != 0 && can(direction)) {
-                turn = direction
-                cornerTop = false
-                yOffset = -height * 0.1f
-                t = if (direction > 0) 0f else 1f
-                settle(true)
-            } else if (direction == 0) onTap()
+            if (curl && zoom == 1f && direction != 0 && settled()) flip(direction) else onTap()
             return true
         }
     })
 
-    private var lastX = 0f
-    private var lastY = 0f
-
     override fun onTouchEvent(event: MotionEvent): Boolean {
+        if (ratios.isEmpty()) return true
         if (event.actionMasked == MotionEvent.ACTION_DOWN) tracker.clear()
         tracker.addMovement(event)
         pinch.onTouchEvent(event)
         taps.onTouchEvent(event)
-        if (animating || pinch.isInProgress || event.pointerCount > 1) return true
-        val dx = event.x - downX
+        if (pinch.isInProgress || event.pointerCount > 1) {
+            dragging = false
+            return true
+        }
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
+                motion?.cancel()
+                motion = null
                 downX = event.x
+                downY = event.y
                 lastX = event.x
                 lastY = event.y
-                downTime = event.eventTime
-                downY = event.y
+                startPos = pos
+                dragging = abs(pos - pos.roundToInt()) > 0.002f
                 cornerTop = event.y < height / 2f
                 yOffset = 0f
-                turn = 0
             }
             MotionEvent.ACTION_MOVE -> {
                 if (zoom > 1.02f) {
@@ -408,57 +465,51 @@ class BookView(
                     panY += event.y - lastY
                     changed()
                 } else {
-                    if (turn == 0 && abs(dx) > 16 * density && can(if (dx < 0) 1 else -1)) turn = if (dx < 0) 1 else -1
-                    if (turn != 0) {
+                    val dx = event.x - downX
+                    if (!dragging && abs(dx) > 16 * density && abs(dx) > abs(event.y - downY)) {
+                        dragging = true
+                        downX = event.x
+                        startPos = pos
+                    }
+                    if (dragging) {
                         val gain = if (curl) 0.8f else 1f
-                        t = (if (turn > 0) -dx * gain / width else 1 - dx * gain / width).coerceIn(0f, 1f)
+                        setPos(startPos - (event.x - downX) * gain / width)
                         yOffset = ((event.y - downY) * 0.9f).coerceIn(-height * 0.4f, height * 0.4f)
                     }
-                    invalidate()
                 }
                 lastX = event.x
                 lastY = event.y
             }
-            MotionEvent.ACTION_UP -> if (turn != 0) {
-                val progress = if (turn > 0) t else 1 - t
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> if (dragging) {
+                dragging = false
                 tracker.computeCurrentVelocity(1000)
-                val flick = (if (turn > 0) -tracker.xVelocity else tracker.xVelocity)
-                settle(flick > 900 * density || (progress > 0.4f && flick > -500 * density), abs(tracker.xVelocity))
+                val speed = abs(tracker.xVelocity)
+                val v = -tracker.xVelocity / width
+                val base = (if (abs(startPos - startPos.roundToInt()) < 0.002f) startPos else pos).roundToInt()
+                val moved = pos - base
+                val direction = when {
+                    event.actionMasked == MotionEvent.ACTION_CANCEL -> 0
+                    v > 0.9f -> 1
+                    v < -0.9f -> -1
+                    moved > 0.35f -> 1
+                    moved < -0.35f -> -1
+                    else -> 0
+                }
+                glide(base + direction.toFloat(), speed)
             }
-            MotionEvent.ACTION_CANCEL -> if (turn != 0) settle(false)
         }
         return true
     }
 
-    private fun settle(complete: Boolean, speed: Float = 0f) {
-        val target = if ((turn > 0) == complete) 1f else 0f
-        animating = true
-        if (complete) rustle?.run {
-            stop()
-            reloadStaticData()
-            play()
-        }
-        ValueAnimator.ofFloat(t, target).apply {
-            duration = (abs(target - t) * width / max(speed, 1200f) * 1000).toLong().coerceIn(200L, 560L)
-            interpolator = if (complete) DecelerateInterpolator(1.3f) else OvershootInterpolator(0.9f)
-            addUpdateListener {
-                t = it.animatedValue as Float
-                invalidate()
+    private fun playTurn(speed: Float) {
+        rustle?.run {
+            runCatching {
+                stop()
+                reloadStaticData()
+                setVolume((0.45f + speed / 5000f).coerceAtMost(1f))
+                playbackRate = (44100 * (0.9f + speed / 15000f)).toInt()
+                play()
             }
-            addListener(object : AnimatorListenerAdapter() {
-                override fun onAnimationEnd(animation: Animator) {
-                    if (complete) {
-                        page += turn
-                        sharp = null
-                        onPage(page, count)
-                    }
-                    if (complete) performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
-                    turn = 0
-                    animating = false
-                    invalidate()
-                }
-            })
-            start()
         }
     }
 
