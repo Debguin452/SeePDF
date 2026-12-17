@@ -13,6 +13,11 @@ import kotlin.math.*
 
 class PdfView(context: Context, private val prefs: Prefs) : View(context) {
     var onPage: (Int, Int) -> Unit = { _, _ -> }
+    var onMotion: (Float, Boolean) -> Unit = { _, _ -> }
+    private var reported = -1
+    private val thumbs = object : LruCache<Int, Bitmap>(16 * 1024 * 1024) {
+        override fun sizeOf(key: Int, value: Bitmap) = value.byteCount
+    }
     var onTap: () -> Unit = {}
     var canvasColor = Color.LTGRAY
     private var points = 595
@@ -83,6 +88,11 @@ class PdfView(context: Context, private val prefs: Prefs) : View(context) {
         }
     }
 
+    fun restyle() {
+        applyColours()
+        invalidate()
+    }
+
     fun refresh() {
         startPage = page
         applyColours()
@@ -104,6 +114,8 @@ class PdfView(context: Context, private val prefs: Prefs) : View(context) {
         tops = FloatArray(count) { i -> y.also { y += width * ratios[i] + gap } }
         total = y - gap + inset
         cache.evictAll()
+        thumbs.evictAll()
+        reported = -1
         pending.clear()
         details = emptyList()
         zoom = fitZoom
@@ -114,6 +126,7 @@ class PdfView(context: Context, private val prefs: Prefs) : View(context) {
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
         applyColours()
         if (count == 0) return
+        if (w == oldw) return
         if (oldw > 0) startPage = page
         reset()
     }
@@ -140,10 +153,13 @@ class PdfView(context: Context, private val prefs: Prefs) : View(context) {
         oy = oy.coerceIn(0f, maxY())
         if (count > 0 && tops.size == count) {
             page = indexAt((oy + height / 3f) / zoom)
-            onPage(page, count)
+            if (page != reported) {
+                reported = page
+                onPage(page, count)
+            }
         }
         removeCallbacks(settle)
-        postDelayed(settle, 120)
+        postDelayed(settle, 90)
         invalidate()
     }
 
@@ -167,12 +183,13 @@ class PdfView(context: Context, private val prefs: Prefs) : View(context) {
         }
         for (i in visible()) {
             val target = pageRect(i)
-            val bitmap = cache.get(i)
+            val full = cache.get(i)
+            val bitmap = full ?: thumbs.get(i)
             if (bitmap == null) {
                 paint.color = Color.WHITE
                 canvas.drawRect(target, paint)
-                request(i)
             } else canvas.drawBitmap(bitmap, null, target, paint)
+            if (full == null) request(i)
             for (d in details) if (d.page == i) {
                 val w = target.width()
                 val h = target.height()
@@ -192,6 +209,8 @@ class PdfView(context: Context, private val prefs: Prefs) : View(context) {
         return bitmap
     }
 
+    private fun nearVisible(i: Int) = count > 0 && tops.size == count && i in indexAt(oy / zoom) - 1..indexAt((oy + height) / zoom) + 1
+
     private fun request(i: Int) {
         if (!pending.add(i)) return
         val current = generation
@@ -199,11 +218,14 @@ class PdfView(context: Context, private val prefs: Prefs) : View(context) {
         val w = min(wanted, sqrt(8_000_000f / ratios[i])).toInt().coerceAtLeast(1)
         val h = (w * ratios[i]).toInt().coerceAtLeast(1)
         worker.execute {
-            val bitmap = if (current == generation) runCatching { render(i, w, h, null) }.getOrNull() else null
+            val bitmap = if (current == generation && nearVisible(i)) runCatching { render(i, w, h, null) }.getOrNull() else null
+            val thumb = bitmap?.let { Bitmap.createScaledBitmap(it, max(1, it.width / 8), max(1, it.height / 8), true) }
             post {
-                if (current != generation || bitmap == null) return@post
+                if (current != generation) return@post
                 pending.remove(i)
+                if (bitmap == null || thumb == null) return@post
                 cache.put(i, bitmap)
+                thumbs.put(i, thumb)
                 invalidate()
             }
         }
@@ -250,6 +272,7 @@ class PdfView(context: Context, private val prefs: Prefs) : View(context) {
         zoom = value.coerceIn(min(0.5f, fitZoom), maxZoom)
         ox = x * zoom - fx
         oy = y * zoom - fy
+        onMotion(zoom / fitZoom, false)
         changed()
     }
 
@@ -270,6 +293,7 @@ class PdfView(context: Context, private val prefs: Prefs) : View(context) {
         override fun onScroll(e1: MotionEvent?, e2: MotionEvent, distanceX: Float, distanceY: Float): Boolean {
             ox += distanceX
             oy += distanceY
+            onMotion(zoom / fitZoom, true)
             changed()
             return true
         }

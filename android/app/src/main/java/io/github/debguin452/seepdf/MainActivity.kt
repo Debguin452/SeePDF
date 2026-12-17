@@ -8,6 +8,7 @@ import android.graphics.Typeface
 import android.graphics.pdf.PdfRenderer
 import com.tom_roush.pdfbox.android.PDFBoxResourceLoader
 import com.tom_roush.pdfbox.pdmodel.PDDocument
+import com.tom_roush.pdfbox.text.PDFTextStripper
 import com.tom_roush.pdfbox.pdmodel.encryption.InvalidPasswordException
 import android.graphics.drawable.GradientDrawable
 import android.text.TextUtils
@@ -54,6 +55,7 @@ class MainActivity : Activity() {
         view.canvasColor = soft
         view.onPage = ::pageChanged
         view.onTap = ::tapped
+        view.onMotion = ::motion
         if (state == null) cacheDir.listFiles()?.filter { it.name.startsWith("open") }?.forEach { it.delete() }
         build()
         bars(true)
@@ -102,6 +104,34 @@ class MainActivity : Activity() {
     private var book: BookView? = null
     private var shown = 0
     private var barsOn = true
+    private var zoomHidden = false
+
+    private fun backdrop() = intArrayOf(soft, android.graphics.Color.BLACK, android.graphics.Color.WHITE)[prefs[Option.BACKGROUND]]
+
+    private fun tuneBook() {
+        book?.apply {
+            maxZoom = floatArrayOf(8f, 5f, 12f)[prefs[Option.MAX_ZOOM]].coerceAtMost(6f)
+            doubleTapZoom = floatArrayOf(2.5f, 2f, 3f)[prefs[Option.DOUBLE_TAP]]
+        }
+    }
+
+    private fun restyle() {
+        view.restyle()
+        book?.restyle(backdrop(), ui.pageFilter(prefs[Option.PAGES]))
+    }
+
+    private fun motion(zoom: Float, scrolling: Boolean) {
+        if (prefs[Option.IMMERSIVE] != 0) return
+        if (zoom > 1.05f) {
+            if (barsOn) {
+                zoomHidden = true
+                bars(false, false)
+            }
+        } else if (zoomHidden) {
+            zoomHidden = false
+            bars(true, false)
+        } else if (scrolling && barsOn) bars(false, false)
+    }
     private val ui by lazy { Ui(this, prefs) }
     private lateinit var scrubber: Scrubber
 
@@ -145,9 +175,12 @@ class MainActivity : Activity() {
             if (view.count > 0) view.go(shown)
             return
         }
-        val created = runCatching { BookView(this, path, shown, mode == 2, prefs[Option.SOUND] == 0, intArrayOf(soft, android.graphics.Color.BLACK, android.graphics.Color.WHITE)[prefs[Option.BACKGROUND]], ui.pageFilter(prefs[Option.PAGES])) }.getOrNull() ?: return
+        val created = runCatching { BookView(this, path, shown, mode == 2, prefs[Option.SOUND] == 0, backdrop(), ui.pageFilter(prefs[Option.PAGES])) }.getOrNull() ?: return
         created.onPage = ::pageChanged
         created.onTap = ::tapped
+        created.onMotion = ::motion
+        book = created
+        tuneBook()
         (viewer as FrameLayout).addView(created, 1)
         book = created
         view.visibility = View.GONE
@@ -304,7 +337,7 @@ class MainActivity : Activity() {
         }
         viewer = FrameLayout(this).apply {
             addView(view)
-            scrubber = Scrubber(context, accent, if (dark) 0x33FFFFFF else 0x33000000, 0xFF171717.toInt()).apply { onSeek = { goTo(it) } }
+            scrubber = Scrubber(context).apply { onSeek = { goTo(it) } }
             addView(scrubber, FrameLayout.LayoutParams(dp(56), -1, Gravity.END).apply { topMargin = dp(64); bottomMargin = dp(64) })
             addView(topBar, FrameLayout.LayoutParams(-1, -2, Gravity.TOP))
             addView(bottomBar, FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM))
@@ -355,6 +388,7 @@ class MainActivity : Activity() {
         val actions = listOf<Pair<String, () -> Unit>>(
             "Document info" to { Toast.makeText(this, "${name.text} · ${view.count} pages", Toast.LENGTH_LONG).show() },
             "Go to page" to { jump() },
+            "Search" to { search() },
             "Full screen" to { bars(false) },
             "Print" to { print() },
             "Share" to { share() },
@@ -391,9 +425,17 @@ class MainActivity : Activity() {
                             dialog.dismiss()
                             recreate()
                         } else {
+                            when (option) {
+                                Option.MODE, Option.SOUND -> applyMode()
+                                Option.PAGES, Option.BACKGROUND -> restyle()
+                                Option.FIT, Option.GAP, Option.QUALITY, Option.MAX_ZOOM, Option.DOUBLE_TAP -> {
+                                    view.refresh()
+                                    tuneBook()
+                                }
+                                Option.NUMBER -> pageChanged(shown, scrubber.count)
+                                else -> {}
+                            }
                             applyWindow()
-                            view.refresh()
-                            if (option == Option.MODE || option == Option.SOUND) applyMode()
                         }
                     }
                 })
@@ -417,6 +459,44 @@ class MainActivity : Activity() {
             translationY = dp(600).toFloat()
             animate().translationY(0f).setDuration(280).setInterpolator(DecelerateInterpolator()).start()
         }
+    }
+
+    private fun search() {
+        val file = local ?: return
+        val input = EditText(this).apply { hint = "Search text" }
+        AlertDialog.Builder(this).setTitle("Search").setView(input)
+            .setPositiveButton("Find") { _, _ -> find(file, input.text.toString().trim()) }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    private fun find(file: File, query: String) {
+        if (query.isEmpty()) return
+        val wait = AlertDialog.Builder(this).setMessage("Searching…").setCancelable(false).show()
+        Thread {
+            val hits = runCatching {
+                val found = mutableListOf<Int>()
+                PDDocument.load(file).use { doc ->
+                    val stripper = PDFTextStripper()
+                    for (p in 1..doc.numberOfPages) {
+                        stripper.startPage = p
+                        stripper.endPage = p
+                        if (stripper.getText(doc).contains(query, ignoreCase = true)) found.add(p - 1)
+                    }
+                }
+                found
+            }.getOrNull()
+            runOnUiThread {
+                wait.dismiss()
+                when {
+                    hits == null -> Toast.makeText(this, "Search is not available for this file", Toast.LENGTH_LONG).show()
+                    hits.isEmpty() -> Toast.makeText(this, "No matches", Toast.LENGTH_SHORT).show()
+                    else -> AlertDialog.Builder(this).setTitle("${hits.size} pages")
+                        .setItems(hits.map { "Page ${it + 1}" }.toTypedArray()) { _, i -> goTo(hits[i]) }
+                        .show()
+                }
+            }
+        }.start()
     }
 
     private fun jump() {
@@ -464,12 +544,12 @@ class MainActivity : Activity() {
     }
 
     @Suppress("DEPRECATION")
-    private fun bars(visible: Boolean) {
+    private fun bars(visible: Boolean, system: Boolean = true) {
         barsOn = visible
         val fast = DecelerateInterpolator()
         topBar.animate().translationY(if (visible) 0f else -topBar.height.toFloat()).alpha(if (visible) 1f else 0f).setDuration(200).setInterpolator(fast).start()
         bottomBar.animate().translationY(if (visible) 0f else bottomBar.height.toFloat()).alpha(if (visible) 1f else 0f).setDuration(200).setInterpolator(fast).start()
-        window.decorView.systemUiVisibility = if (!visible) {
+        if (system) window.decorView.systemUiVisibility = if (!visible) {
             View.SYSTEM_UI_FLAG_FULLSCREEN or View.SYSTEM_UI_FLAG_HIDE_NAVIGATION or View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
         } else if (dark) 0 else View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR
     }
@@ -486,7 +566,7 @@ class MainActivity : Activity() {
             else -> 0
         }
         if (direction == 0 || prefs[Option.VOLUME] == 0) return super.onKeyDown(code, event)
-        view.scrollScreen(direction)
+        if (book != null) book?.flip(direction) else view.scrollScreen(direction)
         return true
     }
 }

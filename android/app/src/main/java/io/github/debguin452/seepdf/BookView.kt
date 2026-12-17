@@ -16,7 +16,7 @@ import android.view.MotionEvent
 import android.view.ScaleGestureDetector
 import android.view.VelocityTracker
 import android.view.animation.DecelerateInterpolator
-import android.view.animation.OvershootInterpolator
+import android.view.animation.PathInterpolator
 import android.view.View
 import java.io.File
 import java.util.concurrent.Executors
@@ -34,6 +34,9 @@ class BookView(
 ) : View(context) {
     var onPage: (Int, Int) -> Unit = { _, _ -> }
     var onTap: () -> Unit = {}
+    var onMotion: (Float, Boolean) -> Unit = { _, _ -> }
+    var maxZoom = 4f
+    var doubleTapZoom = 2.5f
     var page = start
         private set
     var count = 0
@@ -60,6 +63,9 @@ class BookView(
     private var cornerTop = false
     private var yOffset = 0f
     private var motion: ValueAnimator? = null
+    private var limitLo = 0f
+    private var limitHi = 0f
+    private var edgeSwipe = 0f
     private val blank = Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888).apply { eraseColor(Color.WHITE) }
     private var peeked = false
     private val tracker = VelocityTracker.obtain()
@@ -126,7 +132,7 @@ class BookView(
         }
         cornerTop = false
         yOffset = -height * 0.1f
-        glide(pos.roundToInt() + direction.toFloat(), 0f)
+        glide(PagerMath.step(pos, direction, last().toInt()).toFloat(), 0f)
     }
 
     private fun glide(target: Float, speed: Float) {
@@ -140,8 +146,8 @@ class BookView(
         val moves = goal.roundToInt() != from.roundToInt()
         if (moves) playTurn(speed)
         motion = ValueAnimator.ofFloat(from, goal).apply {
-            duration = (abs(goal - from) * width / max(speed, 1500f) * 1000).toLong().coerceIn(200L, 560L)
-            interpolator = DecelerateInterpolator(1.4f)
+            duration = PagerMath.settleMs(abs(goal - from))
+            interpolator = PathInterpolator(0.22f, 1f, 0.36f, 1f)
             addUpdateListener { setPos(it.animatedValue as Float) }
             addListener(object : AnimatorListenerAdapter() {
                 private var cancelled = false
@@ -184,11 +190,17 @@ class BookView(
         }
     }
 
+    fun restyle(backdrop: Int, filter: ColorFilter?) {
+        setBackgroundColor(backdrop)
+        pagePaint.colorFilter = filter
+        invalidate()
+    }
+
     fun zoomBy(factor: Float) = animateZoom(zoom * factor, width / 2f, height / 2f)
 
     private fun zoomAt(target: Float, fx: Float, fy: Float) {
         val old = zoom
-        val next = target.coerceIn(1f, 4f)
+        val next = target.coerceIn(1f, maxZoom)
         panX = fx - width / 2f - (fx - panX - width / 2f) / old * next
         panY = fy - height / 2f - (fy - panY - height / 2f) / old * next
         zoom = next
@@ -196,12 +208,13 @@ class BookView(
             panX = 0f
             panY = 0f
         }
+        onMotion(zoom, false)
         changed()
     }
 
     private fun animateZoom(target: Float, fx: Float, fy: Float) {
         if (!settled()) return
-        ValueAnimator.ofFloat(zoom, target.coerceIn(1f, 4f)).apply {
+        ValueAnimator.ofFloat(zoom, target.coerceIn(1f, maxZoom)).apply {
             duration = 220
             interpolator = DecelerateInterpolator()
             addUpdateListener { zoomAt(it.animatedValue as Float, fx, fy) }
@@ -425,7 +438,7 @@ class BookView(
 
     private val taps = GestureDetector(context, object : GestureDetector.SimpleOnGestureListener() {
         override fun onDoubleTap(e: MotionEvent): Boolean {
-            animateZoom(if (zoom > 1.05f) 1f else 2.5f, e.x, e.y)
+            animateZoom(if (zoom > 1.05f) 1f else doubleTapZoom, e.x, e.y)
             return true
         }
 
@@ -455,14 +468,43 @@ class BookView(
                 lastX = event.x
                 lastY = event.y
                 startPos = pos
+                PagerMath.limits(pos, last().toInt()).let {
+                    limitLo = it.first
+                    limitHi = it.second
+                }
+                edgeSwipe = 0f
                 dragging = abs(pos - pos.roundToInt()) > 0.002f
                 cornerTop = event.y < height / 2f
                 yOffset = 0f
             }
             MotionEvent.ACTION_MOVE -> {
                 if (zoom > 1.02f) {
-                    panX += event.x - lastX
+                    val want = panX + event.x - lastX
+                    panX = want
                     panY += event.y - lastY
+                    clampPan()
+                    val lost = want - panX
+                    if (lost != 0f) edgeSwipe += lost else edgeSwipe = 0f
+                    if (abs(edgeSwipe) > 24 * density) {
+                        zoom = 1f
+                        panX = 0f
+                        panY = 0f
+                        sharp = null
+                        dragging = true
+                        downX = event.x
+                        startPos = pos
+                        PagerMath.limits(pos, last().toInt()).let {
+                            limitLo = it.first
+                            limitHi = it.second
+                        }
+                        onMotion(zoom, true)
+                        PagerMath.limits(pos, last().toInt()).let {
+                            limitLo = it.first
+                            limitHi = it.second
+                        }
+                        edgeSwipe = 0f
+                        onMotion(1f, true)
+                    }
                     changed()
                 } else {
                     val dx = event.x - downX
@@ -473,7 +515,7 @@ class BookView(
                     }
                     if (dragging) {
                         val gain = if (curl) 0.8f else 1f
-                        setPos(startPos - (event.x - downX) * gain / width)
+                        setPos((startPos - (event.x - downX) * gain / width).coerceIn(limitLo, limitHi))
                         yOffset = ((event.y - downY) * 0.9f).coerceIn(-height * 0.4f, height * 0.4f)
                     }
                 }
@@ -484,18 +526,9 @@ class BookView(
                 dragging = false
                 tracker.computeCurrentVelocity(1000)
                 val speed = abs(tracker.xVelocity)
-                val v = -tracker.xVelocity / width
-                val base = (if (abs(startPos - startPos.roundToInt()) < 0.002f) startPos else pos).roundToInt()
-                val moved = pos - base
-                val direction = when {
-                    event.actionMasked == MotionEvent.ACTION_CANCEL -> 0
-                    v > 0.9f -> 1
-                    v < -0.9f -> -1
-                    moved > 0.35f -> 1
-                    moved < -0.35f -> -1
-                    else -> 0
-                }
-                glide(base + direction.toFloat(), speed)
+                val gain = if (curl) 0.8f else 1f
+                val target = PagerMath.release(pos, startPos, -tracker.xVelocity / width * gain, event.actionMasked == MotionEvent.ACTION_CANCEL, last().toInt())
+                glide(target.toFloat(), speed)
             }
         }
         return true

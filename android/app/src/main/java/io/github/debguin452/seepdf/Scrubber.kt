@@ -2,14 +2,17 @@ package io.github.debguin452.seepdf
 
 import android.content.Context
 import android.graphics.Canvas
+import android.graphics.Color
 import android.graphics.Paint
+import android.graphics.RectF
 import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
 import android.view.View
+import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.roundToInt
 
-class Scrubber(context: Context, private val accent: Int, private val track: Int, private val textColor: Int) : View(context) {
+class Scrubber(context: Context) : View(context) {
     var onSeek: (Int) -> Unit = {}
     var count = 0
     var page = 0
@@ -20,39 +23,62 @@ class Scrubber(context: Context, private val accent: Int, private val track: Int
         }
 
     private val density = resources.displayMetrics.density
-    private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply { textAlign = Paint.Align.CENTER }
+    private val fill = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xF2303030.toInt() }
+    private val stroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.WHITE
+        style = Paint.Style.STROKE
+        strokeWidth = 2 * density
+        strokeCap = Paint.Cap.ROUND
+        strokeJoin = Paint.Join.ROUND
+    }
+    private val text = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.WHITE
+        textAlign = Paint.Align.CENTER
+        textSize = 15 * density
+        isFakeBoldText = true
+    }
     private var dragging = false
-    private val fade = Runnable { animate().alpha(0.3f).setDuration(400).start() }
+    private var bubble = false
+    private val fade = Runnable {
+        bubble = false
+        animate().alpha(0.35f).setDuration(400).start()
+        invalidate()
+    }
 
     init {
-        alpha = 0.3f
+        alpha = 0.35f
     }
 
     private fun wake() {
         removeCallbacks(fade)
+        bubble = true
         animate().alpha(1f).setDuration(120).start()
-        if (!dragging) postDelayed(fade, 1400)
+        if (!dragging) postDelayed(fade, 900)
     }
 
-    private val pad get() = 22 * density
+    private val pad get() = 44 * density
 
     private fun thumbY() = pad + (if (count > 1) page.toFloat() / (count - 1) else 0f) * (height - pad * 2)
 
     override fun onDraw(canvas: Canvas) {
         if (count < 2) return
-        val x = width - 14 * density
-        paint.color = track
-        paint.strokeWidth = 3 * density
-        canvas.drawLine(x, pad, x, height - pad, paint)
-        paint.color = accent
-        paint.alpha = if (dragging) 255 else 200
-        canvas.drawCircle(x, thumbY(), (if (dragging) 13 else 9) * density, paint)
-        if (dragging) {
-            paint.alpha = 255
-            paint.textSize = 15 * density
-            canvas.drawRoundRect(x - 98 * density, thumbY() - 18 * density, x - 28 * density, thumbY() + 18 * density, 18 * density, 18 * density, paint)
-            paint.color = textColor
-            canvas.drawText("${page + 1} / $count", x - 63 * density, thumbY() + 5 * density, paint)
+        val y = thumbY()
+        val w = width.toFloat()
+        val radius = 20 * density
+        canvas.drawRoundRect(RectF(w - 40 * density, y - 32 * density, w + radius, y + 32 * density), radius, radius, fill)
+        val cx = w - 18 * density
+        val s = 6 * density
+        for (sign in intArrayOf(-1, 1)) {
+            val base = y + sign * 11 * density
+            canvas.drawLine(cx - s, base + sign * s / 2 * -1, cx, base + sign * s / 2, stroke)
+            canvas.drawLine(cx, base + sign * s / 2, cx + s, base + sign * s / 2 * -1, stroke)
+        }
+        if (dragging || bubble) {
+            val label = "${page + 1} / $count"
+            val bw = text.measureText(label) + 28 * density
+            val right = w - 50 * density
+            canvas.drawRoundRect(RectF(right - bw, y - 19 * density, right, y + 19 * density), 19 * density, 19 * density, fill)
+            canvas.drawText(label, right - bw / 2, y + 5 * density, text)
         }
     }
 
@@ -60,9 +86,10 @@ class Scrubber(context: Context, private val accent: Int, private val track: Int
         if (count < 2) return false
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
-                if (event.x < width - 40 * density || kotlin.math.abs(event.y - thumbY()) > 30 * density) return false
+                if (event.x < width - 56 * density || abs(event.y - thumbY()) > 44 * density) return false
                 dragging = true
                 parent.requestDisallowInterceptTouchEvent(true)
+                wake()
             }
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                 dragging = false

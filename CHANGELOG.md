@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.3.0
+
+- Page turns follow tested rules: one page per drag, no extra page after a cancel, back flick or Next or Prev mid-turn
+- Cancelled turns ease back over a fixed time instead of snapping
+- Scroll mode no longer updates the page counter on every finger move, drops stale page renders and shows a small preview instead of blank pages
+- New page slider: dark handle on the right edge with a page pill
+- Toolbars hide while you scroll or zoom and return at 1x
+- Settings apply live in every mode, and unrelated settings no longer reload the page
+- Zoomed book and slide pages swipe on at the page edge
+- Search finds pages containing text (text-based PDFs)
+
 ## 1.2.2
 
 - Book and slide modes rebuilt on one continuous page position: no flashes on cancelled turns, mid-flight catches, or fast taps
