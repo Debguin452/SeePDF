@@ -18,6 +18,8 @@ import android.util.LruCache
 import java.io.File
 import java.util.Collections
 import java.util.concurrent.Executors
+import kotlin.math.abs
+import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.min
 
@@ -316,51 +318,86 @@ class EditorActivity : Activity() {
     }
 
     private fun autoCrop(bitmap: Bitmap): Bitmap {
-        val scale = min(1f, 300f / max(bitmap.width, bitmap.height))
-        val small = Bitmap.createScaledBitmap(bitmap, max(1, (bitmap.width * scale).toInt()), max(1, (bitmap.height * scale).toInt()), true)
-        val w = small.width
-        val h = small.height
+        val scale = min(1f, 320f / max(bitmap.width, bitmap.height))
+        val w = max(1, (bitmap.width * scale).toInt())
+        val h = max(1, (bitmap.height * scale).toInt())
         val pixels = IntArray(w * h)
-        small.getPixels(pixels, 0, w, 0, 0, w, h)
+        Bitmap.createScaledBitmap(bitmap, w, h, true).getPixels(pixels, 0, w, 0, 0, w, h)
         val grey = IntArray(w * h) { (Color.red(pixels[it]) * 3 + Color.green(pixels[it]) * 6 + Color.blue(pixels[it])) / 10 }
         val histogram = IntArray(256)
         grey.forEach { histogram[it]++ }
-        var best = 0.0
-        var level = 128
-        var below = 0L
+        val total = grey.size.toLong()
         var sum = 0L
         histogram.forEachIndexed { v, c -> sum += v.toLong() * c }
+        var below = 0L
         var sumBelow = 0L
+        var best = 0.0
+        var level = 128
         for (v in 0..255) {
             below += histogram[v]
-            if (below == 0L || below == grey.size.toLong()) continue
+            if (below == 0L || below == total) continue
             sumBelow += v.toLong() * histogram[v]
             val a = sumBelow.toDouble() / below
-            val b = (sum - sumBelow).toDouble() / (grey.size - below)
-            val spread = below.toDouble() * (grey.size - below) * (a - b) * (a - b)
+            val b = (sum - sumBelow).toDouble() / (total - below)
+            val spread = below.toDouble() * (total - below) * (a - b) * (a - b)
             if (spread > best) {
                 best = spread
                 level = v
             }
         }
-        val rows = IntArray(h)
-        val columns = IntArray(w)
-        for (y in 0 until h) for (x in 0 until w) if (grey[y * w + x] > level) {
-            rows[y]++
-            columns[x]++
+        val seen = BooleanArray(w * h)
+        val queue = IntArray(w * h)
+        var bestCount = 0
+        var corners = FloatArray(8)
+        for (start in grey.indices) {
+            if (grey[start] <= level || seen[start]) continue
+            var head = 0
+            var tail = 0
+            queue[tail++] = start
+            seen[start] = true
+            val c = FloatArray(8)
+            var minSum = Int.MAX_VALUE
+            var maxSum = Int.MIN_VALUE
+            var minDiff = Int.MAX_VALUE
+            var maxDiff = Int.MIN_VALUE
+            while (head < tail) {
+                val p = queue[head++]
+                val x = p % w
+                val y = p / w
+                if (x + y < minSum) { minSum = x + y; c[0] = x.toFloat(); c[1] = y.toFloat() }
+                if (x - y > maxDiff) { maxDiff = x - y; c[2] = x.toFloat(); c[3] = y.toFloat() }
+                if (x + y > maxSum) { maxSum = x + y; c[4] = x.toFloat(); c[5] = y.toFloat() }
+                if (x - y < minDiff) { minDiff = x - y; c[6] = x.toFloat(); c[7] = y.toFloat() }
+                for (n in intArrayOf(p - 1, p + 1, p - w, p + w)) {
+                    if (n < 0 || n >= w * h || (n == p - 1 && x == 0) || (n == p + 1 && x == w - 1)) continue
+                    if (grey[n] > level && !seen[n]) {
+                        seen[n] = true
+                        queue[tail++] = n
+                    }
+                }
+            }
+            if (tail > bestCount) {
+                bestCount = tail
+                corners = c
+            }
         }
-        val top = rows.indexOfFirst { it > w * 0.3f }
-        val bottom = rows.indexOfLast { it > w * 0.3f }
-        val left = columns.indexOfFirst { it > h * 0.3f }
-        val right = columns.indexOfLast { it > h * 0.3f }
-        if (top < 0 || left < 0 || bottom <= top || right <= left) return bitmap
-        val pad = 0.012f * max(w, h)
-        val box = RectF(max(0f, left - pad), max(0f, top - pad), min(w.toFloat(), right + 1 + pad), min(h.toFloat(), bottom + 1 + pad))
-        val area = box.width() * box.height() / (w * h)
-        if (area < 0.3f || area > 0.97f) return bitmap
-        val x = (box.left / w * bitmap.width).toInt()
-        val y = (box.top / h * bitmap.height).toInt()
-        return Bitmap.createBitmap(bitmap, x, y, (box.width() / w * bitmap.width).toInt().coerceAtMost(bitmap.width - x), (box.height() / h * bitmap.height).toInt().coerceAtMost(bitmap.height - y))
+        if (bestCount < w * h * 0.2f || bestCount > w * h * 0.97f) return bitmap
+        var area = 0f
+        for (k in 0 until 4) {
+            val n = (k + 1) % 4
+            area += corners[k * 2] * corners[n * 2 + 1] - corners[n * 2] * corners[k * 2 + 1]
+        }
+        if (abs(area) / 2 < w * h * 0.25f) return bitmap
+        fun gap(a: Int, b: Int) = hypot(corners[a * 2] - corners[b * 2], corners[a * 2 + 1] - corners[b * 2 + 1])
+        val outW = max(gap(0, 1), gap(3, 2)) / scale
+        val outH = max(gap(0, 3), gap(1, 2)) / scale
+        if (outW < 50f || outH < 50f) return bitmap
+        val source = FloatArray(8) { corners[it] / scale }
+        val target = floatArrayOf(0f, 0f, outW, 0f, outW, outH, 0f, outH)
+        val matrix = Matrix().apply { setPolyToPoly(source, 0, target, 0, 4) }
+        val result = Bitmap.createBitmap(outW.toInt(), outH.toInt(), Bitmap.Config.ARGB_8888)
+        Canvas(result).drawBitmap(bitmap, matrix, Paint(Paint.FILTER_BITMAP_FLAG))
+        return result
     }
 
     private fun contrast(c: Float, lift: Float): ColorMatrix {

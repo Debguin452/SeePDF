@@ -1,4 +1,4 @@
-const CACHE_VERSION = 'v5';
+const CACHE_VERSION = 'v6';
 const CACHE_NAME = `SeePDF${CACHE_VERSION}`;
 const SHARE_INBOX_CACHE = 'share-inbox';
 
@@ -16,6 +16,7 @@ const PRECACHE_URLS = [
   '/js/fileValidation.js',
   '/js/zoom.js',
   '/js/pwa.js',
+  '/js/tour.js',
   '/vendor/pdfjs/pdf.min.mjs',
   '/vendor/pdfjs/pdf.worker.min.mjs',
   '/icons/icon-192.png',

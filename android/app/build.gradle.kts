@@ -9,6 +9,7 @@ android {
     defaultConfig {
         applicationId = "io.github.debguin452.seepdf"
         minSdk = 29
+        buildConfigField("String", "UPDATE_URL", "\"${System.getenv("UPDATE_URL")?.takeIf { it.isNotBlank() } ?: "https://seepdf.pages.dev/api/version"}\"")
         targetSdk = 34
         versionCode = System.getenv("GITHUB_RUN_NUMBER")?.toInt() ?: 1
         versionName = System.getenv("GITHUB_REF_NAME") ?.takeIf { it.startsWith("v") }?.drop(1) ?: "1.3.0"
@@ -27,6 +28,7 @@ android {
     packaging { resources.excludes += "META-INF/versions/**" }
     sourceSets["main"].assets.srcDir(layout.buildDirectory.dir("legal"))
     lint { checkReleaseBuilds = false }
+    buildFeatures { buildConfig = true }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17

@@ -10,6 +10,7 @@ import android.media.AudioAttributes
 import android.media.AudioFormat
 import android.media.AudioTrack
 import android.os.ParcelFileDescriptor
+import android.os.SystemClock
 import android.view.GestureDetector
 import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
@@ -48,10 +49,12 @@ class BookView(
     private var ratios = FloatArray(0)
     private val bitmaps = mutableMapOf<Int, Bitmap>()
     private val loading = mutableSetOf<Int>()
+    private val rendered = mutableMapOf<Int, Int>()
     private var sharp: Triple<Int, Float, Bitmap>? = null
     private val paint = Paint(Paint.FILTER_BITMAP_FLAG or Paint.ANTI_ALIAS_FLAG)
     private val pagePaint = Paint(Paint.FILTER_BITMAP_FLAG or Paint.ANTI_ALIAS_FLAG).apply { colorFilter = filter }
-    private val rustle = if (sound) createSound() else null
+    private val voice = PaperSound(sound)
+    private var lastTime = 0L
     private var pos = 0f
     private var t = 0f
     private var downX = 0f
@@ -91,7 +94,7 @@ class BookView(
 
     fun close() {
         removeCallbacks(settle)
-        rustle?.release()
+        voice.release()
         tracker.recycle()
         worker.execute { pdf.close() }
         worker.shutdown()
@@ -102,7 +105,11 @@ class BookView(
     private fun settled() = motion == null && !dragging && abs(pos - pos.roundToInt()) < 0.002f
 
     private fun setPos(value: Float) {
-        pos = value.coerceIn(0f, last())
+        val next = value.coerceIn(0f, last())
+        val now = SystemClock.uptimeMillis()
+        if (lastTime != 0L && now > lastTime) voice.drive(abs(next - pos) / (now - lastTime) * 1000f)
+        lastTime = now
+        pos = next
         val p = pos.roundToInt()
         if (p != page) {
             page = p
@@ -141,10 +148,10 @@ class BookView(
         val from = pos
         if (abs(goal - from) < 0.002f) {
             motion = null
+            voice.drive(0f)
             return setPos(goal)
         }
         val moves = goal.roundToInt() != from.roundToInt()
-        if (moves) playTurn(speed)
         motion = ValueAnimator.ofFloat(from, goal).apply {
             duration = PagerMath.settleMs(abs(goal - from))
             interpolator = PathInterpolator(0.22f, 1f, 0.36f, 1f)
@@ -159,7 +166,11 @@ class BookView(
                     if (cancelled) return
                     motion = null
                     setPos(goal)
-                    if (moves) performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                    voice.drive(0f)
+                    if (moves) {
+                        performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                        voice.thud(0.5f + speed / 4000f)
+                    }
                     changed()
                 }
             })
@@ -188,6 +199,13 @@ class BookView(
             })
             start()
         }
+    }
+
+    fun trim() {
+        bitmaps.clear()
+        rendered.clear()
+        sharp = null
+        invalidate()
     }
 
     fun restyle(backdrop: Int, filter: ColorFilter?) {
@@ -252,15 +270,19 @@ class BookView(
     }
 
     private fun load(i: Int) {
-        if (ratios.isEmpty() || i !in 0 until count || i in bitmaps || !loading.add(i)) return
+        if (ratios.isEmpty() || i !in 0 until count) return
+        if (rendered[i] == rect(i).width().toInt() || !loading.add(i)) return
         val r = rect(i)
         val w = r.width().toInt().coerceAtLeast(1)
         val h = r.height().toInt().coerceAtLeast(1)
         worker.execute {
-            val bitmap = runCatching { draw(i, w, h) }.getOrNull()
+            val bitmap = if (abs(i - page) <= 2) runCatching { draw(i, w, h) }.getOrNull() else null
             post {
                 loading.remove(i)
-                if (bitmap != null && rect(i).width().toInt() == w) bitmaps[i] = bitmap
+                if (bitmap != null && rect(i).width().toInt() == w) {
+                    bitmaps[i] = bitmap
+                    rendered[i] = w
+                }
                 if (!peeked && bitmaps.containsKey(page) && bitmaps.containsKey(page + 1)) postDelayed({ peek() }, 500)
                 invalidate()
             }
@@ -295,21 +317,29 @@ class BookView(
     }
 
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
-        bitmaps.clear()
         sharp = null
+        invalidate()
     }
 
     private fun flat(canvas: Canvas, i: Int, dx: Float) {
         if (i !in 0 until count) return
         val r = rect(i)
         r.offset(dx, 0f)
+        paint.colorFilter = pagePaint.colorFilter
         if (dx == 0f && curl && i > 0) {
+            for (k in min(3, (i + 5) / 6) downTo 1) {
+                val left = r.left - k * 4 * density
+                paint.shader = LinearGradient(left, 0f, left + 7 * density, 0f, 0xFFB8B8B8.toInt(), 0xFFF6F6F6.toInt(), Shader.TileMode.CLAMP)
+                canvas.drawRoundRect(RectF(left, r.top + k * density / 2, left + 7 * density, r.bottom - k * density / 2), 3 * density, 3 * density, paint)
+                paint.shader = null
+            }
             val unit = 1.5f * density
             for (k in min(5, (count - 1 - i + 5) / 6) downTo 1) {
                 paint.color = if (k % 2 == 0) 0xFFD6D6D6.toInt() else 0xFFF0F0F0.toInt()
                 canvas.drawRect(r.left + k * unit, r.top + k * unit / 2, r.right + k * unit, r.bottom + k * unit / 2, paint)
             }
         }
+        paint.colorFilter = null
         for (k in 3 downTo 1) {
             paint.color = Color.argb(16, 0, 0, 0)
             canvas.drawRect(r.left - k * 2 * density, r.top - k * density, r.right + k * 2 * density, r.bottom + k * 3 * density, paint)
@@ -325,6 +355,7 @@ class BookView(
         if (ratios.isEmpty()) return
         for (i in page - 1..page + 2) load(i)
         bitmaps.keys.retainAll { abs(it - page) <= 3 }
+        rendered.keys.retainAll(bitmaps.keys)
         val k = floor(pos).toInt().coerceIn(0, count - 1)
         t = pos - k
         if (abs(pos - pos.roundToInt()) < 0.002f || k + 1 >= count) {
@@ -341,82 +372,69 @@ class BookView(
         }
     }
 
-    private fun clip(points: FloatArray, nx: Float, ny: Float, mx: Float, my: Float, keep: Float): Path {
-        val out = ArrayList<Float>()
-        val n = points.size / 2
-        for (i in 0 until n) {
-            val ax = points[i * 2]
-            val ay = points[i * 2 + 1]
-            val bx = points[(i + 1) % n * 2]
-            val by = points[(i + 1) % n * 2 + 1]
-            val sa = ((ax - mx) * nx + (ay - my) * ny) * keep
-            val sb = ((bx - mx) * nx + (by - my) * ny) * keep
-            if (sa >= 0) {
-                out.add(ax)
-                out.add(ay)
-            }
-            if (sa * sb < 0) {
-                val u = sa / (sa - sb)
-                out.add(ax + (bx - ax) * u)
-                out.add(ay + (by - ay) * u)
-            }
-        }
-        return Path().apply {
-            for (i in 0 until out.size / 2) if (i == 0) moveTo(out[0], out[1]) else lineTo(out[i * 2], out[i * 2 + 1])
-            close()
-        }
-    }
-
-    private fun shade(canvas: Canvas, mx: Float, my: Float, nx: Float, ny: Float, length: Float, peak: Int) {
-        paint.color = Color.BLACK
-        val mid = ((peak ushr 24) / 3) shl 24
-        paint.shader = LinearGradient(mx, my, mx + nx * length, my + ny * length, intArrayOf(peak, mid, 0), floatArrayOf(0f, 0.35f, 1f), Shader.TileMode.CLAMP)
-        canvas.drawPaint(paint)
-        paint.shader = null
-    }
+    private val columns = 40
+    private val rows = 20
+    private val mesh = FloatArray((columns + 1) * (rows + 1) * 2)
+    private val tints = IntArray((columns + 1) * (rows + 1))
 
     private fun drawCurl(canvas: Canvas, front: Bitmap, box: RectF, under: Int) {
-        val cx = box.right
-        val cy = if (cornerTop) box.top else box.bottom
-        val px = cx - 2 * box.width() * t
-        val py = cy + yOffset * sin(PI * t).toFloat()
-        val d = hypot(px - cx, py - cy)
+        val w = box.width()
+        val h = box.height()
+        val r = w * 0.12f * (1 - t) + 3.5f * density * t
+        val half = PI.toFloat() * r
+        val lean = (if (cornerTop) -1f else 1f) * 0.2f - yOffset / h * 0.3f
+        val slant = sin(PI * t).toFloat() * w * lean
+        val base = w * (1 - t)
+        fun fold(row: Int) = (base - slant * (row.toFloat() / rows - 0.5f)).coerceIn(0f, w)
+        fun bend(x: Float, f: Float): Float {
+            val d = x - f
+            if (d <= 0f) return x
+            if (d < half) return f + r * sin(d / r)
+            return f - (d - half) * min(1f, f / max(1f, w - f - half))
+        }
         flat(canvas, under, 0f)
-        if (d < 1f) {
-            canvas.drawBitmap(front, null, box, pagePaint)
-            return
-        }
-        val nx = (px - cx) / d
-        val ny = (py - cy) / d
-        val mx = (cx + px) / 2
-        val my = (cy + py) / 2
-        val corners = floatArrayOf(box.left, box.top, box.right, box.top, box.right, box.bottom, box.left, box.bottom)
-        val keep = clip(corners, nx, ny, mx, my, 1f)
-        val flap = clip(corners, nx, ny, mx, my, -1f)
-        val shadow = min(90 * density, d)
+        val below = rect(under)
         canvas.save()
-        canvas.clipPath(flap)
-        shade(canvas, mx, my, -nx, -ny, 60 * density, 0x66000000)
+        canvas.clipRect(below)
+        paint.shader = LinearGradient(box.left + base + r, 0f, box.left + base + r + 70 * density, 0f, 0x66000000, 0, Shader.TileMode.CLAMP)
+        canvas.drawRect(box.left + base + r, below.top, box.left + base + r + 70 * density, below.bottom, paint)
+        paint.shader = null
         canvas.restore()
         canvas.save()
-        canvas.clipPath(keep)
-        canvas.drawBitmap(front, null, box, pagePaint)
-        shade(canvas, mx, my, nx, ny, shadow, 0x77000000)
-        canvas.restore()
-        val dot = mx * nx + my * ny
-        val reflect = Matrix().apply {
-            setValues(floatArrayOf(1 - 2 * nx * nx, -2 * nx * ny, 2 * dot * nx, -2 * nx * ny, 1 - 2 * ny * ny, 2 * dot * ny, 0f, 0f, 1f))
+        canvas.translate(box.left, box.top)
+        var k = 0
+        var c = 0
+        for (row in 0..rows) {
+            val f = fold(row)
+            for (column in 0..columns) {
+                val x = w * column / columns
+                val d = x - f
+                mesh[k++] = bend(x, f)
+                mesh[k++] = h * row / rows
+                val v = (255 * when {
+                    d <= 0f -> 1f
+                    d < half -> 1f - 0.42f * sin(d / r / 2f)
+                    else -> 0.88f
+                }).toInt()
+                tints[c++] = Color.argb(255, v, v, v)
+            }
         }
-        canvas.save()
-        canvas.concat(reflect)
-        canvas.clipPath(flap)
-        canvas.drawBitmap(front, null, box, pagePaint)
+        canvas.drawBitmapMesh(front, columns, rows, mesh, 0, tints, 0, pagePaint)
+        val back = Path()
+        val inner = FloatArray(rows + 1)
+        for (row in 0..rows) {
+            val f = fold(row)
+            val reach = max(0f, w - f)
+            val edge = if (reach > half / 2) f + r else min(w, f + r * sin(reach / r))
+            inner[row] = if (reach > half / 2) bend(w, f) else edge
+            if (row == 0) back.moveTo(edge, 0f) else back.lineTo(edge, h * row / rows)
+        }
+        for (row in rows downTo 0) back.lineTo(inner[row], h * row / rows)
+        back.close()
         paint.color = 0xE8F4F0E6.toInt()
-        canvas.drawPath(flap, paint)
-        shade(canvas, mx, my, -nx, -ny, max(d, 40 * density), 0x66000000)
-        paint.color = Color.BLACK
-        paint.shader = LinearGradient(mx, my, mx - nx * 14 * density, my - ny * 14 * density, 0x55FFFFFF, 0, Shader.TileMode.CLAMP)
-        canvas.drawPaint(paint)
+        canvas.drawPath(back, paint)
+        paint.shader = LinearGradient(base + r, 0f, base - r, 0f, 0x55000000, 0, Shader.TileMode.CLAMP)
+        canvas.drawPath(back, paint)
         paint.shader = null
         canvas.restore()
     }
@@ -532,45 +550,5 @@ class BookView(
             }
         }
         return true
-    }
-
-    private fun playTurn(speed: Float) {
-        rustle?.run {
-            runCatching {
-                stop()
-                reloadStaticData()
-                setVolume((0.45f + speed / 5000f).coerceAtMost(1f))
-                playbackRate = (44100 * (0.9f + speed / 15000f)).toInt()
-                play()
-            }
-        }
-    }
-
-    private fun createSound(): AudioTrack {
-        val rate = 44100
-        val random = Random(7)
-        var low = 0f
-        var previous = 0f
-        var crackle = 0f
-        val samples = ShortArray(rate * 45 / 100) { i ->
-            val p = i / (rate * 0.45f)
-            val noise = random.nextFloat() * 2 - 1
-            low += 0.35f * (noise - low)
-            val band = low - previous * 0.6f
-            previous = low
-            if (random.nextInt(600) == 0) crackle = 1f
-            crackle *= 0.985f
-            val swish = sin(PI * p).toFloat().pow(1.5f) * (0.5f + crackle)
-            val land = if (p > 0.78f) exp(-(p - 0.78f) * 30) else 0f
-            ((band * swish * 0.5f + low * land * 0.45f).coerceIn(-1f, 1f) * 14000).toInt().toShort()
-        }
-        val track = AudioTrack.Builder()
-            .setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA).setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION).build())
-            .setAudioFormat(AudioFormat.Builder().setSampleRate(rate).setEncoding(AudioFormat.ENCODING_PCM_16BIT).setChannelMask(AudioFormat.CHANNEL_OUT_MONO).build())
-            .setTransferMode(AudioTrack.MODE_STATIC)
-            .setBufferSizeInBytes(samples.size * 2)
-            .build()
-        track.write(samples, 0, samples.size)
-        return track
     }
 }

@@ -11,6 +11,8 @@ on:
   workflow_dispatch:
 permissions:
   contents: write
+env:
+  UPDATE_URL: ${{ vars.UPDATE_URL }}
 jobs:
   build:
     runs-on: ubuntu-latest

@@ -19,6 +19,7 @@ import android.os.*
 import android.print.*
 import android.provider.OpenableColumns
 import android.text.InputType
+import android.media.AudioManager
 import android.view.*
 import android.view.animation.DecelerateInterpolator
 import android.widget.*
@@ -61,6 +62,8 @@ class MainActivity : Activity() {
         bars(true)
         fillRecent()
         applyWindow()
+        if (state == null) Updater.check(this, prefs, false)
+        if (state == null && !prefs.store.getBoolean("tour", false)) tour()
         val saved = state?.getString("uri")?.let(Uri::parse)
         if (saved != null) open(saved, state.getInt("page")) else handle(intent)
     }
@@ -175,7 +178,7 @@ class MainActivity : Activity() {
             if (view.count > 0) view.go(shown)
             return
         }
-        val created = runCatching { BookView(this, path, shown, mode == 2, prefs[Option.SOUND] == 0, backdrop(), ui.pageFilter(prefs[Option.PAGES])) }.getOrNull() ?: return
+        val created = runCatching { BookView(this, path, shown, mode == 2, prefs[Option.SOUND] == 0 && getSystemService(AudioManager::class.java).ringerMode == AudioManager.RINGER_MODE_NORMAL, backdrop(), ui.pageFilter(prefs[Option.PAGES])) }.getOrNull() ?: return
         created.onPage = ::pageChanged
         created.onTap = ::tapped
         created.onMotion = ::motion
@@ -393,6 +396,8 @@ class MainActivity : Activity() {
             "Print" to { print() },
             "Share" to { share() },
             "Edit pages" to { edit("edit") },
+            "Take the tour" to { tour() },
+            "Check for updates" to { Updater.check(this, prefs, true) },
             "Settings" to { settings() },
             "About and legal" to { showLegal() }
         )
@@ -424,6 +429,7 @@ class MainActivity : Activity() {
                         if (option == Option.THEME) {
                             dialog.dismiss()
                             recreate()
+                            overridePendingTransition(android.R.anim.fade_in, android.R.anim.fade_out)
                         } else {
                             when (option) {
                                 Option.MODE, Option.SOUND -> applyMode()
@@ -447,6 +453,10 @@ class MainActivity : Activity() {
                 addView(group)
             }, -1, -2)
         }
+        list.addView(ui.label("Check for updates now", 14f, ui.muted).apply {
+            setPadding(0, ui.dp(16), 0, 0)
+            setOnClickListener { Updater.check(this@MainActivity, prefs, true) }
+        })
         dialog.requestWindowFeature(Window.FEATURE_NO_TITLE)
         dialog.setContentView(ScrollView(this).apply { addView(list) })
         dialog.window?.apply {
@@ -458,6 +468,30 @@ class MainActivity : Activity() {
         dialog.window?.decorView?.apply {
             translationY = dp(600).toFloat()
             animate().translationY(0f).setDuration(280).setInterpolator(DecelerateInterpolator()).start()
+        }
+    }
+
+    private fun tour(step: Int = 0) {
+        val pages = listOf(
+            "Welcome to SeePDF" to "Open a PDF, scan documents with the camera, or turn photos into a PDF. Everything stays on your phone.",
+            "Read your way" to "Swipe to turn pages, pinch to zoom and double tap to zoom in. Tap the page to show or hide the toolbars. Drag the handle on the right edge to jump through the document.",
+            "Three ways to turn pages" to "Settings has Scroll, Slide and Book. Book mode curls the page like paper and plays a quiet page sound.",
+            "Make it yours" to "Theme, page colours, spacing, zoom, sound and update checks are all in Settings. You can replay this tour from the menu."
+        )
+        val last = step == pages.lastIndex
+        val done = { prefs.store.edit().putBoolean("tour", true).apply() }
+        AlertDialog.Builder(this).setTitle(pages[step].first).setMessage(pages[step].second)
+            .setPositiveButton(if (last) "Done" else "Next") { _, _ -> if (last) done() else tour(step + 1) }
+            .setNegativeButton("Skip") { _, _ -> done() }
+            .setCancelable(false)
+            .show()
+    }
+
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        if (level >= TRIM_MEMORY_RUNNING_LOW) {
+            view.trim()
+            book?.trim()
         }
     }
 
@@ -549,9 +583,6 @@ class MainActivity : Activity() {
         val fast = DecelerateInterpolator()
         topBar.animate().translationY(if (visible) 0f else -topBar.height.toFloat()).alpha(if (visible) 1f else 0f).setDuration(200).setInterpolator(fast).start()
         bottomBar.animate().translationY(if (visible) 0f else bottomBar.height.toFloat()).alpha(if (visible) 1f else 0f).setDuration(200).setInterpolator(fast).start()
-        if (system) window.decorView.systemUiVisibility = if (!visible) {
-            View.SYSTEM_UI_FLAG_FULLSCREEN or View.SYSTEM_UI_FLAG_HIDE_NAVIGATION or View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
-        } else if (dark) 0 else View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR
     }
 
     override fun onDestroy() {

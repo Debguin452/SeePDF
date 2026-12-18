@@ -29,11 +29,19 @@
     </svg>
   </div>
   <h1 class="app-name">SeePDF</h1>
+  <p class="tagline">Open, read, search and customise PDFs. Your files stay on your device.</p>
 
   <button id="open-btn" class="open-btn" type="button">Open PDF</button>
   <input id="file-input" type="file" accept="application/pdf,.pdf" class="sr-only" />
 
   <div id="dropzone" class="dropzone">Drop a PDF here.</div>
+
+  <ol class="how">
+    <li><strong>Open</strong> a PDF with the button or drop it here.</li>
+    <li><strong>Read</strong> with pinch zoom, page buttons and search.</li>
+    <li><strong>Customise</strong> theme and zoom with the gear.</li>
+  </ol>
+  <button id="tour-btn" class="link-btn" type="button">Take a quick tour</button>
 
 <div id="recent-list" class="recent-list" aria-label="Recently opened"></div>
 
@@ -130,5 +138,7 @@
 <div id="error-toast" class="error-toast" role="status"></div>
 
 <script type="module" src="js/app.js"></script>
+<script type="module" src="js/tour.js"></script>
+<noscript>SeePDF needs JavaScript to open PDFs.</noscript>
 </body>
 </html>

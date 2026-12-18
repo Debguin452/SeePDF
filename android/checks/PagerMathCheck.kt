@@ -1,4 +1,5 @@
 import io.github.debguin452.seepdf.PagerMath
+import io.github.debguin452.seepdf.Versions
 
 fun check(name: String, ok: Boolean) {
     if (!ok) throw AssertionError(name)
@@ -26,5 +27,10 @@ fun main() {
     check("step last", PagerMath.step(9f, 1, 9) == 9)
     check("settle short", PagerMath.settleMs(0f) == 320L)
     check("settle full", PagerMath.settleMs(1f) == 460L)
+    check("newer", Versions.isNewer("1.3.1", "1.3.0"))
+    check("newer minor", Versions.isNewer("v1.4.0", "1.3.9"))
+    check("same", !Versions.isNewer("1.3.0", "1.3.0"))
+    check("older", !Versions.isNewer("1.2.9", "1.3.0"))
+    check("dev build", !Versions.isNewer("1.3.0", "dev"))
     println("ok")
 }

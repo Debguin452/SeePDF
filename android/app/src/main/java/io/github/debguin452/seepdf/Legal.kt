@@ -8,7 +8,7 @@ private const val CONTACT = "https://github.com/Debguin452/SeePDF/issues"
 private val privacy = """
 Effective 15 December 2026. SeePDF is published by Deb Guin.
 
-No collection: SeePDF has no internet permission, accounts, ads or analytics. Deb Guin receives no data from the app.
+No tracking: SeePDF has no accounts, ads or analytics, and Deb Guin receives no document data. The only network use is the optional update check (Settings, Check for updates). When it is on, the app asks the SeePDF update service, hosted on Cloudflare, for the latest version number. Your IP address is visible to that service as with any web request. No documents, file names, device identifiers or settings are sent.
 
 Stored on your device: settings; names, locations, page counts and last pages of recent files; a temporary working copy of the open PDF (a decrypted copy for password-protected files). Passwords are not saved.
 

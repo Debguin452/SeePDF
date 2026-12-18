@@ -10,6 +10,13 @@
 - Settings apply live in every mode, and unrelated settings no longer reload the page
 - Zoomed book and slide pages swipe on at the page edge
 - Search finds pages containing text (text-based PDFs)
+- Fixed the page slider: the handle and page number now follow your finger, and stale renders no longer hang book mode
+- Update check against the SeePDF update API (Cloudflare Pages Functions), optional and off with one setting; privacy policy updated
+- Book edges follow the page colours; turned pages show rounded edges on the left
+- Removed layout shifts from hiding bars and a fade on theme change
+- Real fold: the page stays attached and rolls into the left edge; live paper sound that follows fold speed and mutes in silent mode
+- First-time tour in the app and on the website; website explains itself; stricter security headers
+- Auto-crop rebuilt: finds the page, straightens perspective
 
 ## 1.2.2
 

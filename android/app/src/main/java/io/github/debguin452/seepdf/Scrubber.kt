@@ -17,7 +17,8 @@ class Scrubber(context: Context) : View(context) {
     var count = 0
     var page = 0
         set(value) {
-            if (!dragging) field = value
+            field = value
+            if (!dragging) current = value
             wake()
             invalidate()
         }
@@ -38,6 +39,7 @@ class Scrubber(context: Context) : View(context) {
         isFakeBoldText = true
     }
     private var dragging = false
+    private var current = 0
     private var bubble = false
     private val fade = Runnable {
         bubble = false
@@ -47,6 +49,7 @@ class Scrubber(context: Context) : View(context) {
 
     init {
         alpha = 0.35f
+        contentDescription = "Page slider"
     }
 
     private fun wake() {
@@ -58,7 +61,7 @@ class Scrubber(context: Context) : View(context) {
 
     private val pad get() = 44 * density
 
-    private fun thumbY() = pad + (if (count > 1) page.toFloat() / (count - 1) else 0f) * (height - pad * 2)
+    private fun thumbY() = pad + (if (count > 1) current.toFloat() / (count - 1) else 0f) * (height - pad * 2)
 
     override fun onDraw(canvas: Canvas) {
         if (count < 2) return
@@ -74,7 +77,7 @@ class Scrubber(context: Context) : View(context) {
             canvas.drawLine(cx, base + sign * s / 2, cx + s, base + sign * s / 2 * -1, stroke)
         }
         if (dragging || bubble) {
-            val label = "${page + 1} / $count"
+            val label = "${current + 1} / $count"
             val bw = text.measureText(label) + 28 * density
             val right = w - 50 * density
             canvas.drawRoundRect(RectF(right - bw, y - 19 * density, right, y + 19 * density), 19 * density, 19 * density, fill)
@@ -99,8 +102,8 @@ class Scrubber(context: Context) : View(context) {
         if (dragging) {
             val fraction = ((event.y - pad) / max(1f, height - pad * 2)).coerceIn(0f, 1f)
             val target = (fraction * (count - 1)).roundToInt()
-            if (target != page) {
-                page = target
+            if (target != current) {
+                current = target
                 performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
                 onSeek(target)
             }

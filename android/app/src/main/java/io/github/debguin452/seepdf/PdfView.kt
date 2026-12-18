@@ -88,6 +88,12 @@ class PdfView(context: Context, private val prefs: Prefs) : View(context) {
         }
     }
 
+    fun trim() {
+        cache.evictAll()
+        thumbs.evictAll()
+        invalidate()
+    }
+
     fun restyle() {
         applyColours()
         invalidate()

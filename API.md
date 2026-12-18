@@ -38,3 +38,13 @@ Images become pages in the order given. The user can reorder, rotate, filter, si
 - Grant read access to every `Uri` you pass. SeePDF cannot read files it was not given.
 - Callers cannot read or change the user's settings.
 - Saving rasterises pages. Keep originals.
+
+## Update API
+
+`GET /api/version` returns the latest published release as JSON:
+
+```json
+{ "version": "1.3.0", "url": "https://github.com/...", "apk": "https://github.com/.../SeePDF.apk", "notes": "...", "published": "..." }
+```
+
+It is served by Cloudflare Pages Functions (`functions/api/version.js`, shared code in `functions/_lib/`, headers and CORS in `functions/_middleware.js`) and cached for five minutes. Set `GITHUB_TOKEN` as a Pages secret if you hit GitHub's rate limit. The app uses `https://seepdf.pages.dev/api/version` by default. Set the repository variable `UPDATE_URL` to use a different address.

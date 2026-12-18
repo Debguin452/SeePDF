@@ -18,7 +18,8 @@ enum class Option(val title: String, vararg val labels: String, val initial: Int
     VOLUME("Volume keys scroll", "Off", "On"),
     RESUME("Resume last page", "On", "Off"),
     NUMBER("Page number", "On", "Off"),
-    IMMERSIVE("Tap hides bars", "On", "Off")
+    IMMERSIVE("Tap hides bars", "On", "Off"),
+    UPDATES("Check for updates", "On", "Off")
 }
 
 class Prefs(context: Context) {
