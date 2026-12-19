@@ -5,13 +5,28 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.RectF
+import android.os.SystemClock
 import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
 import android.view.View
-import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.roundToInt
 
+/**
+ * The right-edge page scrubber. Two bugs fixed here that made it look
+ * broken rather than just unfinished:
+ *
+ * 1. The view's own canvas was only as wide as the visible track — but
+ *    the page-count bubble needs to extend further left than that to be
+ *    readable, and a View's onDraw is always clipped to its own bounds.
+ *    The view is laid out wider than the track it draws (see
+ *    MainActivity), with the touch target still confined to the
+ *    rightmost [trackWidth], so the bubble has somewhere to live
+ *    without being clipped.
+ * 2. ACTION_DOWN used to require the touch to land within 44dp of the
+ *    CURRENT thumb position, so grabbing the track anywhere else did
+ *    nothing. A scrubber should be grabbable anywhere along its length.
+ */
 class Scrubber(context: Context) : View(context) {
     var onSeek: (Int) -> Unit = {}
     var count = 0
@@ -24,6 +39,7 @@ class Scrubber(context: Context) : View(context) {
         }
 
     private val density = resources.displayMetrics.density
+    val trackWidth = 56 * density
     private val fill = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xF2303030.toInt() }
     private val stroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.WHITE
@@ -41,6 +57,8 @@ class Scrubber(context: Context) : View(context) {
     private var dragging = false
     private var current = 0
     private var bubble = false
+    private var lastDispatch = 0L
+    private var lastDispatchedTarget = -1
     private val fade = Runnable {
         bubble = false
         animate().alpha(0.35f).setDuration(400).start()
@@ -66,22 +84,22 @@ class Scrubber(context: Context) : View(context) {
     override fun onDraw(canvas: Canvas) {
         if (count < 2) return
         val y = thumbY()
-        val w = width.toFloat()
+        val right = width.toFloat() // the view's own right edge — the track always hugs this
         val radius = 20 * density
-        canvas.drawRoundRect(RectF(w - 40 * density, y - 32 * density, w + radius, y + 32 * density), radius, radius, fill)
-        val cx = w - 18 * density
-        val s = 6 * density
-        for (sign in intArrayOf(-1, 1)) {
-            val base = y + sign * 11 * density
-            canvas.drawLine(cx - s, base + sign * s / 2 * -1, cx, base + sign * s / 2, stroke)
-            canvas.drawLine(cx, base + sign * s / 2, cx + s, base + sign * s / 2 * -1, stroke)
-        }
+        canvas.drawRoundRect(RectF(right - trackWidth + 16 * density, y - 32 * density, right + radius, y + 32 * density), radius, radius, fill)
+        val cx = right - 18 * density
+        val arm = 6 * density
+        canvas.drawLine(cx - arm, y - 15 * density + arm, cx, y - 15 * density, stroke)
+        canvas.drawLine(cx, y - 15 * density, cx + arm, y - 15 * density + arm, stroke)
+        canvas.drawLine(cx - arm, y + 15 * density - arm, cx, y + 15 * density, stroke)
+        canvas.drawLine(cx, y + 15 * density, cx + arm, y + 15 * density - arm, stroke)
         if (dragging || bubble) {
             val label = "${current + 1} / $count"
             val bw = text.measureText(label) + 28 * density
-            val right = w - 50 * density
-            canvas.drawRoundRect(RectF(right - bw, y - 19 * density, right, y + 19 * density), 19 * density, 19 * density, fill)
-            canvas.drawText(label, right - bw / 2, y + 5 * density, text)
+            val bubbleRight = right - trackWidth + 6 * density
+            val bubbleLeft = (bubbleRight - bw).coerceAtLeast(0f) // never draw past our own left edge
+            canvas.drawRoundRect(RectF(bubbleLeft, y - 19 * density, bubbleRight, y + 19 * density), 19 * density, 19 * density, fill)
+            canvas.drawText(label, (bubbleLeft + bubbleRight) / 2, y + 5 * density, text)
         }
     }
 
@@ -89,26 +107,53 @@ class Scrubber(context: Context) : View(context) {
         if (count < 2) return false
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
-                if (event.x < width - 56 * density || abs(event.y - thumbY()) > 44 * density) return false
+                // Grabbable anywhere along the visible track's X range —
+                // NOT only near wherever the thumb currently happens to be.
+                if (event.x < width - trackWidth) return false
                 dragging = true
                 parent.requestDisallowInterceptTouchEvent(true)
                 wake()
             }
+            MotionEvent.ACTION_MOVE -> if (!dragging) return false
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                if (!dragging) return false
                 dragging = false
+                // Throttling may have swallowed the very last in-between
+                // value — make sure the final release position always lands.
+                if (lastDispatchedTarget != current) onSeek(current)
+                lastDispatchedTarget = -1
+                parent.requestDisallowInterceptTouchEvent(false)
                 wake()
+                invalidate()
+                return true
             }
+            else -> return false
         }
-        if (dragging) {
-            val fraction = ((event.y - pad) / max(1f, height - pad * 2)).coerceIn(0f, 1f)
-            val target = (fraction * (count - 1)).roundToInt()
-            if (target != current) {
-                current = target
-                performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
-                onSeek(target)
-            }
+        val fraction = ((event.y - pad) / max(1f, height - pad * 2)).coerceIn(0f, 1f)
+        val target = (fraction * (count - 1)).roundToInt()
+        if (target != current) {
+            current = target
+            performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+            dispatch(target)
         }
         invalidate()
         return true
+    }
+
+    /**
+     * A fast drag can touch dozens of page indices in under a second.
+     * Forwarding every single one of those to the document (which has
+     * to kick off real page renders) floods the render queue and makes
+     * the page you're actually on wait behind a backlog of pages you've
+     * already scrubbed past — the "hangs, pages disappear" bug. Throttle
+     * to a sane rate; onTouchEvent's ACTION_UP always flushes the final
+     * value even if it was throttled away.
+     */
+    private fun dispatch(target: Int) {
+        val now = SystemClock.uptimeMillis()
+        if (now - lastDispatch < 45L && target != 0 && target != count - 1) return
+        lastDispatch = now
+        lastDispatchedTarget = target
+        onSeek(target)
     }
 }

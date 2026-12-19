@@ -286,6 +286,33 @@ class MainActivity : Activity() {
         setOnClickListener(action)
     }
 
+    /** Hold past [delay]ms and [action] repeats every [interval]ms until released. A quick tap still fires the normal click exactly once. */
+    private fun <T : View> T.repeatable(delay: Long = 420, interval: Long = 130, action: () -> Unit): T {
+        val handler = Handler(Looper.getMainLooper())
+        var repeating = false
+        val tick = object : Runnable {
+            override fun run() {
+                repeating = true
+                action()
+                handler.postDelayed(this, interval)
+            }
+        }
+        setOnTouchListener { _, event ->
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    repeating = false
+                    handler.postDelayed(tick, delay)
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    handler.removeCallbacks(tick)
+                    if (repeating) return@setOnTouchListener true // suppress the trailing single click — the hold already stepped
+                }
+            }
+            false
+        }
+        return this
+    }
+
     private fun build() {
         val logo = ImageView(this).apply {
             setImageResource(R.drawable.ic_file)
@@ -332,16 +359,19 @@ class MainActivity : Activity() {
             setBackgroundColor(paper)
             gravity = Gravity.CENTER
             setPadding(0, dp(6), 0, dp(6))
-            addView(icon(R.drawable.ic_prev, "Previous page") { step(-1) })
+            addView(icon(R.drawable.ic_prev, "Previous page") { step(-1) }.repeatable { step(-1) })
             addView(indicator)
-            addView(icon(R.drawable.ic_next, "Next page") { step(1) })
+            addView(icon(R.drawable.ic_next, "Next page") { step(1) }.repeatable { step(1) })
             addView(icon(R.drawable.ic_zoom_out, "Zoom out") { zoomBy(0.8f) })
             addView(icon(R.drawable.ic_zoom_in, "Zoom in") { zoomBy(1.25f) })
         }
         viewer = FrameLayout(this).apply {
             addView(view)
             scrubber = Scrubber(context).apply { onSeek = { goTo(it) } }
-            addView(scrubber, FrameLayout.LayoutParams(dp(56), -1, Gravity.END).apply { topMargin = dp(64); bottomMargin = dp(64) })
+            // Wider than the visible 56dp track so the page-count bubble
+            // (drawn to the LEFT of the track) isn't clipped by the view's
+            // own bounds — touches outside the track still pass through.
+            addView(scrubber, FrameLayout.LayoutParams(dp(220), -1, Gravity.END).apply { topMargin = dp(64); bottomMargin = dp(64) })
             addView(topBar, FrameLayout.LayoutParams(-1, -2, Gravity.TOP))
             addView(bottomBar, FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM))
         }

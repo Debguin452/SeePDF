@@ -20,7 +20,9 @@ import android.view.animation.DecelerateInterpolator
 import android.view.animation.PathInterpolator
 import android.view.View
 import java.io.File
-import java.util.concurrent.Executors
+import java.util.concurrent.ArrayBlockingQueue
+import java.util.concurrent.ThreadPoolExecutor
+import java.util.concurrent.TimeUnit
 import kotlin.math.*
 import kotlin.random.Random
 
@@ -44,7 +46,11 @@ class BookView(
         private set
 
     private val pdf = PdfRenderer(ParcelFileDescriptor.open(File(path), ParcelFileDescriptor.MODE_READ_ONLY))
-    private val worker = Executors.newSingleThreadExecutor()
+    private val worker = ThreadPoolExecutor(
+        1, 1, 0L, TimeUnit.MILLISECONDS,
+        ArrayBlockingQueue(3),
+        ThreadPoolExecutor.DiscardOldestPolicy(),
+    )
     private val density = resources.displayMetrics.density
     private var ratios = FloatArray(0)
     private val bitmaps = mutableMapOf<Int, Bitmap>()
@@ -326,17 +332,37 @@ class BookView(
         val r = rect(i)
         r.offset(dx, 0f)
         paint.colorFilter = pagePaint.colorFilter
-        if (dx == 0f && curl && i > 0) {
-            for (k in min(3, (i + 5) / 6) downTo 1) {
-                val left = r.left - k * 4 * density
-                paint.shader = LinearGradient(left, 0f, left + 7 * density, 0f, 0xFFB8B8B8.toInt(), 0xFFF6F6F6.toInt(), Shader.TileMode.CLAMP)
-                canvas.drawRoundRect(RectF(left, r.top + k * density / 2, left + 7 * density, r.bottom - k * density / 2), 3 * density, 3 * density, paint)
+        if (dx == 0f && curl && count > 1) {
+            // Real page-edge thickness: how far through the book you are,
+            // not a count capped at an arbitrary small number of bars. A
+            // 40-page pamphlet and a 900-page novel now look different,
+            // and the cover (i==0) correctly shows nothing to its left —
+            // there are no pages before a cover.
+            val read = i.toFloat() / (count - 1)
+            val maxEdge = (10 + 10 * min(1f, ln(count.toFloat()) / ln(600f))) * density
+            val leftEdge = read * maxEdge
+            val rightEdge = (1f - read) * maxEdge
+            val lines = (3 + (ln(count.toFloat().coerceAtLeast(2f)) * 1.3f)).roundToInt().coerceIn(3, 10)
+
+            if (leftEdge > 1f * density) {
+                paint.shader = LinearGradient(r.left - leftEdge, 0f, r.left, 0f, 0xFFB8B8B8.toInt(), 0xFFF6F6F6.toInt(), Shader.TileMode.CLAMP)
+                canvas.drawRoundRect(RectF(r.left - leftEdge, r.top + 2 * density, r.left + density, r.bottom - 2 * density), 3 * density, 3 * density, paint)
                 paint.shader = null
+                for (k in 1..lines) {
+                    val x = r.left - leftEdge * k / lines
+                    paint.color = if (k % 2 == 0) 0x33000000 else 0x1A000000
+                    canvas.drawLine(x, r.top + 3 * density, x, r.bottom - 3 * density, paint)
+                }
             }
-            val unit = 1.5f * density
-            for (k in min(5, (count - 1 - i + 5) / 6) downTo 1) {
-                paint.color = if (k % 2 == 0) 0xFFD6D6D6.toInt() else 0xFFF0F0F0.toInt()
-                canvas.drawRect(r.left + k * unit, r.top + k * unit / 2, r.right + k * unit, r.bottom + k * unit / 2, paint)
+            if (rightEdge > 1f * density) {
+                paint.shader = LinearGradient(r.right, 0f, r.right + rightEdge, 0f, 0xFFF6F6F6.toInt(), 0xFFB8B8B8.toInt(), Shader.TileMode.CLAMP)
+                canvas.drawRoundRect(RectF(r.right - density, r.top + 2 * density, r.right + rightEdge, r.bottom - 2 * density), 3 * density, 3 * density, paint)
+                paint.shader = null
+                for (k in 1..lines) {
+                    val x = r.right + rightEdge * k / lines
+                    paint.color = if (k % 2 == 0) 0x33000000 else 0x1A000000
+                    canvas.drawLine(x, r.top + 3 * density, x, r.bottom - 3 * density, paint)
+                }
             }
         }
         paint.colorFilter = null
@@ -380,7 +406,8 @@ class BookView(
     private fun drawCurl(canvas: Canvas, front: Bitmap, box: RectF, under: Int) {
         val w = box.width()
         val h = box.height()
-        val r = w * 0.12f * (1 - t) + 3.5f * density * t
+        val settle = (min(t, 1f - t) / 0.05f).coerceIn(0f, 1f) // 0 only within the first/last 5% of the turn
+        val r = 3f * density + (w * 0.16f - 3f * density) * settle
         val half = PI.toFloat() * r
         val lean = (if (cornerTop) -1f else 1f) * 0.2f - yOffset / h * 0.3f
         val slant = sin(PI * t).toFloat() * w * lean
