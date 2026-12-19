@@ -14,6 +14,7 @@ import kotlin.math.*
 class PdfView(context: Context, private val prefs: Prefs) : View(context) {
     var onPage: (Int, Int) -> Unit = { _, _ -> }
     var onMotion: (Float, Boolean) -> Unit = { _, _ -> }
+    var onProgress: (Float) -> Unit = {}
     private var reported = -1
     private val thumbs = object : LruCache<Int, Bitmap>(16 * 1024 * 1024) {
         override fun sizeOf(key: Int, value: Bitmap) = value.byteCount
@@ -94,6 +95,12 @@ class PdfView(context: Context, private val prefs: Prefs) : View(context) {
         invalidate()
     }
 
+    fun scrubTo(fraction: Float) {
+        scroller.forceFinished(true)
+        oy = fraction * maxY()
+        changed()
+    }
+
     fun restyle() {
         applyColours()
         invalidate()
@@ -158,6 +165,7 @@ class PdfView(context: Context, private val prefs: Prefs) : View(context) {
         ox = ox.coerceIn(0f, maxX())
         oy = oy.coerceIn(0f, maxY())
         if (count > 0 && tops.size == count) {
+            onProgress(if (maxY() > 0f) oy / maxY() else 0f)
             page = indexAt((oy + height / 3f) / zoom)
             if (page != reported) {
                 reported = page

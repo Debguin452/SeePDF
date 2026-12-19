@@ -2,6 +2,12 @@
 
 ## 1.3.0
 
+- Book mode: restored the 1.2.2 fold that follows the finger; the flap is clipped at the spine so it no longer flies off the page
+- Bottom bar removed; the page number sits under the title
+- Page slider appears only while you scroll or turn pages, hides while zoomed, and only the handle can be dragged
+- Dragging the slider scrolls smoothly in scroll mode and flips pages with the real animation in slide and book modes
+- Page spacing and render quality now apply in slide and book modes
+
 - Page turns follow tested rules: one page per drag, no extra page after a cancel, back flick or Next or Prev mid-turn
 - Cancelled turns ease back over a fixed time instead of snapping
 - Scroll mode no longer updates the page counter on every finger move, drops stale page renders and shows a small preview instead of blank pages

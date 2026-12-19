@@ -11,15 +11,10 @@ import java.net.URL
 
 object Updater {
     private const val INTERVAL = 12 * 60 * 60 * 1000L
-    private const val MIN_MANUAL_GAP = 8_000L // even an explicit "check now" tap shouldn't be able to spam the endpoint
 
     fun check(activity: Activity, prefs: Prefs, manual: Boolean) {
         val now = System.currentTimeMillis()
         if (!manual && (prefs[Option.UPDATES] != 0 || now - prefs.store.getLong("update:checked", 0) < INTERVAL)) return
-        // Stamped on ATTEMPT, not on success, so a burst of taps is capped
-        // even while the first request is still in flight.
-        if (manual && now - prefs.store.getLong("update:attempted", 0) < MIN_MANUAL_GAP) return
-        prefs.store.edit().putLong("update:attempted", now).apply()
         Thread {
             val info = runCatching {
                 val connection = URL(BuildConfig.UPDATE_URL).openConnection() as HttpURLConnection

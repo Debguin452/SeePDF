@@ -33,7 +33,6 @@ class MainActivity : Activity() {
     private lateinit var home: View
     private lateinit var viewer: View
     private lateinit var topBar: LinearLayout
-    private lateinit var bottomBar: LinearLayout
     private lateinit var recentList: LinearLayout
     private lateinit var name: TextView
     private lateinit var indicator: TextView
@@ -57,6 +56,7 @@ class MainActivity : Activity() {
         view.onPage = ::pageChanged
         view.onTap = ::tapped
         view.onMotion = ::motion
+        view.onProgress = { scrubber.sync(it) }
         if (state == null) cacheDir.listFiles()?.filter { it.name.startsWith("open") }?.forEach { it.delete() }
         build()
         bars(true)
@@ -115,6 +115,8 @@ class MainActivity : Activity() {
         book?.apply {
             maxZoom = floatArrayOf(8f, 5f, 12f)[prefs[Option.MAX_ZOOM]].coerceAtMost(6f)
             doubleTapZoom = floatArrayOf(2.5f, 2f, 3f)[prefs[Option.DOUBLE_TAP]]
+            gap = intArrayOf(8, 0, 24)[prefs[Option.GAP]] * resources.displayMetrics.density
+            quality = floatArrayOf(1f, 1.5f)[prefs[Option.QUALITY]]
         }
     }
 
@@ -124,6 +126,7 @@ class MainActivity : Activity() {
     }
 
     private fun motion(zoom: Float, scrolling: Boolean) {
+        scrubber.suppressed = zoom > 1.05f
         if (prefs[Option.IMMERSIVE] != 0) return
         if (zoom > 1.05f) {
             if (barsOn) {
@@ -141,7 +144,7 @@ class MainActivity : Activity() {
     private fun pageChanged(page: Int, count: Int) {
         shown = page
         scrubber.count = count
-        scrubber.page = page
+        scrubber.label = "${page + 1} / $count"
         indicator.text = if (prefs[Option.NUMBER] == 0) "${page + 1} / $count" else ""
     }
 
@@ -182,6 +185,7 @@ class MainActivity : Activity() {
         created.onPage = ::pageChanged
         created.onTap = ::tapped
         created.onMotion = ::motion
+        created.onProgress = { scrubber.sync(it) }
         book = created
         tuneBook()
         (viewer as FrameLayout).addView(created, 1)
@@ -286,33 +290,6 @@ class MainActivity : Activity() {
         setOnClickListener(action)
     }
 
-    /** Hold past [delay]ms and [action] repeats every [interval]ms until released. A quick tap still fires the normal click exactly once. */
-    private fun <T : View> T.repeatable(delay: Long = 420, interval: Long = 130, action: () -> Unit): T {
-        val handler = Handler(Looper.getMainLooper())
-        var repeating = false
-        val tick = object : Runnable {
-            override fun run() {
-                repeating = true
-                action()
-                handler.postDelayed(this, interval)
-            }
-        }
-        setOnTouchListener { _, event ->
-            when (event.actionMasked) {
-                MotionEvent.ACTION_DOWN -> {
-                    repeating = false
-                    handler.postDelayed(tick, delay)
-                }
-                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                    handler.removeCallbacks(tick)
-                    if (repeating) return@setOnTouchListener true // suppress the trailing single click — the hold already stepped
-                }
-            }
-            false
-        }
-        return this
-    }
-
     private fun build() {
         val logo = ImageView(this).apply {
             setImageResource(R.drawable.ic_file)
@@ -347,33 +324,26 @@ class MainActivity : Activity() {
             addView(icon(R.drawable.ic_settings, "Settings") { settings() }, FrameLayout.LayoutParams(dp(44), dp(44), Gravity.TOP or Gravity.END))
         }
         name = label("", 15f).apply { typeface = Typeface.DEFAULT_BOLD; isSingleLine = true; ellipsize = TextUtils.TruncateAt.MIDDLE }
-        indicator = label("", 13f, muted).apply { gravity = Gravity.CENTER; minWidth = dp(72); setOnClickListener { jump() } }
+        indicator = label("", 12f, muted).apply { setOnClickListener { jump() } }
         topBar = row().apply {
             setBackgroundColor(paper)
             setPadding(dp(8), dp(6), dp(8), dp(6))
             addView(icon(R.drawable.ic_back, "Back") { showHome() })
-            addView(name, LinearLayout.LayoutParams(0, -2, 1f))
+            addView(LinearLayout(context).apply {
+                orientation = LinearLayout.VERTICAL
+                addView(name)
+                addView(indicator)
+            }, LinearLayout.LayoutParams(0, -2, 1f))
             addView(icon(R.drawable.ic_more, "More") { more(it) })
-        }
-        bottomBar = row().apply {
-            setBackgroundColor(paper)
-            gravity = Gravity.CENTER
-            setPadding(0, dp(6), 0, dp(6))
-            addView(icon(R.drawable.ic_prev, "Previous page") { step(-1) }.repeatable { step(-1) })
-            addView(indicator)
-            addView(icon(R.drawable.ic_next, "Next page") { step(1) }.repeatable { step(1) })
-            addView(icon(R.drawable.ic_zoom_out, "Zoom out") { zoomBy(0.8f) })
-            addView(icon(R.drawable.ic_zoom_in, "Zoom in") { zoomBy(1.25f) })
         }
         viewer = FrameLayout(this).apply {
             addView(view)
-            scrubber = Scrubber(context).apply { onSeek = { goTo(it) } }
-            // Wider than the visible 56dp track so the page-count bubble
-            // (drawn to the LEFT of the track) isn't clipped by the view's
-            // own bounds — touches outside the track still pass through.
-            addView(scrubber, FrameLayout.LayoutParams(dp(220), -1, Gravity.END).apply { topMargin = dp(64); bottomMargin = dp(64) })
+            scrubber = Scrubber(context).apply {
+                onDrag = { f -> if (book != null) book?.scrub(f) else view.scrubTo(f) }
+                onRelease = { book?.endScrub() }
+            }
+            addView(scrubber, FrameLayout.LayoutParams(dp(56), -1, Gravity.END).apply { topMargin = dp(64); bottomMargin = dp(64) })
             addView(topBar, FrameLayout.LayoutParams(-1, -2, Gravity.TOP))
-            addView(bottomBar, FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM))
         }
         setContentView(FrameLayout(this).apply { addView(viewer); addView(home) })
     }
@@ -612,7 +582,6 @@ class MainActivity : Activity() {
         barsOn = visible
         val fast = DecelerateInterpolator()
         topBar.animate().translationY(if (visible) 0f else -topBar.height.toFloat()).alpha(if (visible) 1f else 0f).setDuration(200).setInterpolator(fast).start()
-        bottomBar.animate().translationY(if (visible) 0f else bottomBar.height.toFloat()).alpha(if (visible) 1f else 0f).setDuration(200).setInterpolator(fast).start()
     }
 
     override fun onDestroy() {
